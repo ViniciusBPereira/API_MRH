@@ -13,38 +13,43 @@ class RondasCorpLoginRepository {
         email,
         senha_hash,
         cr,
+        crs,
         ativo,
         ultimo_login
-      FROM corp_rondas_usuarios
+      FROM public.corp_rondas_usuarios
       WHERE email = $1
       LIMIT 1;
     `;
 
     const result = await pool.query(query, [email]);
+
     return result.rows[0] || null;
   }
 
   /**
    * Criar usuário da aplicação Rondas Corp
-   * Usado no registro (CR definido aqui)
+   * Inicializa o CR principal e a lista de CRs
    */
   async createUser({ nome, email, senhaHash, cr }) {
     const query = `
-      INSERT INTO corp_rondas_usuarios
-        (nome, email, senha_hash, cr)
+      INSERT INTO public.corp_rondas_usuarios
+        (nome, email, senha_hash, cr, crs)
       VALUES
-        ($1, $2, $3, $4)
+        ($1, $2, $3, $4, ARRAY[$4::integer])
       RETURNING
         id,
         nome,
         email,
         cr,
+        crs,
         ativo,
         ultimo_login;
     `;
 
     const values = [nome, email, senhaHash, cr];
+
     const result = await pool.query(query, values);
+
     return result.rows[0];
   }
 
@@ -53,7 +58,7 @@ class RondasCorpLoginRepository {
    */
   async updateLastLogin(userId) {
     const query = `
-      UPDATE corp_rondas_usuarios
+      UPDATE public.corp_rondas_usuarios
       SET ultimo_login = NOW()
       WHERE id = $1;
     `;
@@ -68,12 +73,13 @@ class RondasCorpLoginRepository {
   async existsByEmail(email) {
     const query = `
       SELECT 1
-      FROM corp_rondas_usuarios
+      FROM public.corp_rondas_usuarios
       WHERE email = $1
       LIMIT 1;
     `;
 
     const result = await pool.query(query, [email]);
+
     return result.rowCount > 0;
   }
 }
