@@ -7,6 +7,34 @@ import * as service from "./rondasCorpExport.service.js";
  */
 
 /**
+ * Obtém os CRs autorizados no perfil do usuário.
+ *
+ * Prioridade:
+ * 1. req.user.crs (múltiplos CRs)
+ * 2. req.user.cr  (compatibilidade com perfil antigo)
+ *
+ * Nunca utiliza CR informado pelo frontend.
+ */
+function obterCRsDoPerfil(user) {
+  const cr = user?.crs ?? user?.cr;
+
+  if (cr === null || cr === undefined) {
+    return [];
+  }
+
+  const valores = Array.isArray(cr) ? cr : [cr];
+
+  return [
+    ...new Set(
+      valores
+        .flatMap(valor => String(valor ?? "").split(","))
+        .map(valor => valor.trim())
+        .filter(valor => /^\d+$/.test(valor))
+    ),
+  ];
+}
+
+/**
  * Ajusta automaticamente a dataFim quando o intervalo
  * de horas cruza a meia-noite.
  *
@@ -18,7 +46,12 @@ import * as service from "./rondasCorpExport.service.js";
  *
  * 👉 dataFim vira 2026-02-03
  */
-function ajustarViradaDeDia(dataInicio, dataFim, horaInicio, horaFim) {
+function ajustarViradaDeDia(
+  dataInicio,
+  dataFim,
+  horaInicio,
+  horaFim
+) {
   if (!dataInicio || !dataFim || !horaInicio || !horaFim) {
     return dataFim;
   }
@@ -26,8 +59,10 @@ function ajustarViradaDeDia(dataInicio, dataFim, horaInicio, horaFim) {
   // Só ajusta se for o mesmo dia e a hora "voltar"
   if (dataInicio === dataFim && horaFim < horaInicio) {
     const d = new Date(dataFim);
+
     d.setDate(d.getDate() + 1);
-    return d.toISOString().slice(0, 10); // YYYY-MM-DD
+
+    return d.toISOString().slice(0, 10);
   }
 
   return dataFim;
@@ -39,7 +74,7 @@ function ajustarViradaDeDia(dataInicio, dataFim, horaInicio, horaFim) {
  * =====================================================
  * Lista rondas para o frontend (JSON)
  *
- * 🔒 FILTRADO PELO CR DO PERFIL (TOKEN)
+ * 🔒 FILTRADO PELOS CRs DO PERFIL (TOKEN)
  * 📅 FILTRO OPCIONAL POR DATA
  * ⏰ FILTRO OPCIONAL POR HORA
  * 🧭 FILTRO OPCIONAL POR ROTEIRO
@@ -56,11 +91,12 @@ export async function listar(req, res) {
       roteiro,
     } = req.query;
 
-    // 🔐 CR vem do token
-    const cr = req.user?.cr;
-    if (!cr) {
+    // 🔐 CRs autorizados vêm exclusivamente do perfil
+    const crs = obterCRsDoPerfil(req.user);
+
+    if (crs.length === 0) {
       return res.status(403).json({
-        error: "CR do perfil não encontrado",
+        error: "Nenhum CR autorizado no perfil",
       });
     }
 
@@ -79,10 +115,18 @@ export async function listar(req, res) {
     // ===============================
     // Ajuste automático de virada de dia
     // ===============================
-    dataFim = ajustarViradaDeDia(dataInicio, dataFim, horaInicio, horaFim);
+    dataFim = ajustarViradaDeDia(
+      dataInicio,
+      dataFim,
+      horaInicio,
+      horaFim
+    );
 
+    // ===============================
+    // Consulta todos os CRs autorizados
+    // ===============================
     const dados = await service.listarRondas({
-      cr,
+      cr: crs,
       limit,
       offset,
       dataInicio,
@@ -93,8 +137,12 @@ export async function listar(req, res) {
     });
 
     return res.status(200).json(dados);
+
   } catch (error) {
-    console.error("[CONTROLLER][RONDAS] Erro ao listar rondas", error);
+    console.error(
+      "[CONTROLLER][RONDAS] Erro ao listar rondas",
+      error
+    );
 
     return res.status(500).json({
       error: "Erro ao listar rondas",
@@ -108,19 +156,27 @@ export async function listar(req, res) {
  * =====================================================
  * Exporta rondas em CSV
  *
- * 🔒 FILTRADO PELO CR DO PERFIL (TOKEN)
+ * 🔒 FILTRADO PELOS CRs DO PERFIL (TOKEN)
  * 📅 FILTRO OPCIONAL POR DATA
  * ⏰ FILTRO OPCIONAL POR HORA
  * 🧭 FILTRO OPCIONAL POR ROTEIRO
  */
 export async function exportarCsv(req, res) {
   try {
-    let { dataInicio, dataFim, horaInicio, horaFim, roteiro } = req.query;
+    let {
+      dataInicio,
+      dataFim,
+      horaInicio,
+      horaFim,
+      roteiro,
+    } = req.query;
 
-    const cr = req.user?.cr;
-    if (!cr) {
+    // 🔐 CRs autorizados vêm exclusivamente do perfil
+    const crs = obterCRsDoPerfil(req.user);
+
+    if (crs.length === 0) {
       return res.status(403).json({
-        error: "CR do perfil não encontrado",
+        error: "Nenhum CR autorizado no perfil",
       });
     }
 
@@ -131,10 +187,16 @@ export async function exportarCsv(req, res) {
     roteiro = roteiro || null;
 
     // Ajuste de virada de dia também no CSV
-    dataFim = ajustarViradaDeDia(dataInicio, dataFim, horaInicio, horaFim);
+    dataFim = ajustarViradaDeDia(
+      dataInicio,
+      dataFim,
+      horaInicio,
+      horaFim
+    );
 
+    // Exportação consolidada dos CRs autorizados
     const csv = await service.gerarCsvRondas({
-      cr,
+      cr: crs,
       dataInicio,
       dataFim,
       horaInicio,
@@ -142,15 +204,23 @@ export async function exportarCsv(req, res) {
       roteiro,
     });
 
-    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Type",
+      "text/csv; charset=utf-8"
+    );
+
     res.setHeader(
       "Content-Disposition",
-      "attachment; filename=XRLssj_DLGA.csv",
+      "attachment; filename=XRLssj_DLGA.csv"
     );
 
     return res.status(200).send(csv);
+
   } catch (error) {
-    console.error("[CONTROLLER][RONDAS] Erro ao exportar CSV", error);
+    console.error(
+      "[CONTROLLER][RONDAS] Erro ao exportar CSV",
+      error
+    );
 
     return res.status(500).json({
       error: "Erro ao exportar CSV",
@@ -175,10 +245,11 @@ export async function ultimaSincronizacao(req, res) {
     }
 
     return res.status(200).json(status);
+
   } catch (error) {
     console.error(
       "[CONTROLLER][RONDAS] Erro ao buscar última sincronização",
-      error,
+      error
     );
 
     return res.status(500).json({
