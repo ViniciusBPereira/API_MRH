@@ -9,6 +9,10 @@ const pool = new Pool({
   user: env.DB_USER,
   password: env.DB_PASS,
   database: env.DB_NAME,
+  max: Number(process.env.DB_POOL_MAX || 10),
+  connectionTimeoutMillis: 10000,
+  idleTimeoutMillis: 30000,
+  statement_timeout: 60000,
 });
 
 export default pool;

@@ -21,4 +21,5 @@ const storage = multer.diskStorage({
 
 export const uploadPunctualActions = multer({
   storage,
+  limits: { fileSize: 10 * 1024 * 1024, files: 10, fields: 100, fieldSize: 1024 * 1024 },
 });

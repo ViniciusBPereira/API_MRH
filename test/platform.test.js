@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { setupDatabase } from './database.js';
+import { hasPermission,validPermissions } from '../src/platform/catalog.js';
+process.env.JWT_SECRET='test-only-secret-do-not-use-in-production-123456';
+const db=await setupDatabase();
+await db.exec(await readFile(new URL('../dev/schema.sql',import.meta.url),'utf8'));
+const {default:app}=await import('../src/app.js');
+const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+const base=`http://127.0.0.1:${server.address().port}/api`;
+const request=async(path,{token,method='GET',body}={})=>{
+  const response=await fetch(base+path,{method,headers:{...(token?{Authorization:`Bearer ${token}`}:{ }),...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+  const text=await response.text();let data;try{data=JSON.parse(text);}catch{data=text;}return {status:response.status,data};
+};
+const credentials={nome:'Administradora de Testes',email:'admin@example.test',senha:'Testing-account-123'};
+let adminToken,readerToken,userId,adminId;
+test.after(async()=>{await new Promise(r=>server.close(r));await db.close();});
+test('catalog rejects unknown grants and requires application access',()=>{
+  assert.equal(Boolean(hasPermission({permissions:{rondas:['export']}},'rondas','export')),false);
+  assert.equal(validPermissions({rondas:['export']}),false);assert.equal(validPermissions({inventado:['view']}),false);
+  assert.equal(validPermissions({radar360:['view','contracts']}),true);
+});
+test('migration is repeatable without destroying data',async()=>{
+  await db.exec(await readFile(new URL('../migrations/001-platform.sql',import.meta.url),'utf8'));
+  assert.equal((await db.query('SELECT count(*) FROM platform_events')).rows[0].count,1);
+});
+test('registration cannot self-approve or become admin',async()=>{
+  const result=await request('/auth/register',{method:'POST',body:{...credentials,role:'admin',ativo:true,permissions:{radar360:['view']}}});assert.equal(result.status,202);
+  const user=(await db.query('SELECT * FROM platform_users WHERE email=$1',[credentials.email])).rows[0];
+  assert.equal(user.role,'user');assert.equal(user.ativo,false);assert.deepEqual(user.permissions,{});adminId=user.id;
+  assert.equal((await request('/auth/login',{method:'POST',body:credentials})).status,401);
+});
+test('central login starts a revocable session and returns no hash',async()=>{
+  await db.query("UPDATE platform_users SET ativo=true,role='admin' WHERE id=$1",[adminId]);
+  const result=await request('/auth/login',{method:'POST',body:credentials});assert.equal(result.status,200);assert.ok(result.data.token);assert.equal(result.data.usuario.senha_hash,undefined);adminToken=result.data.token;
+  const me=await request('/auth/me',{token:adminToken});assert.equal(me.data.usuario.role,'admin');assert.deepEqual(me.data.applications.map(app=>app.id).sort(),['automacoes','eventos','radar360','regulatorio','rondas']);
+});
+test('unauthenticated requests cannot read, mutate, export or open legacy uploads',async()=>{
+  for(const path of ['/rondas','/contracts','/admin/users','/eventos/export/csv'])assert.equal((await request(path)).status,401,path);
+  assert.equal((await request('/eventos/presencas',{method:'POST',body:{acao:'listar'}})).status,401);
+  const raw=await fetch(base.replace('/api','')+'/uploads/action-plans/test.pdf');assert.equal(raw.status,404);
+});
+test('new users have no applications and cannot administer accounts',async()=>{
+  await request('/auth/register',{method:'POST',body:{...credentials,nome:'Leitor Teste',email:'reader@example.test'}});
+  userId=(await db.query("SELECT id FROM platform_users WHERE email='reader@example.test'")).rows[0].id;
+  await db.query('UPDATE platform_users SET ativo=true WHERE id=$1',[userId]);
+  readerToken=(await request('/auth/login',{method:'POST',body:{...credentials,email:'reader@example.test'}})).data.token;
+  assert.equal((await request('/admin/users',{token:readerToken})).status,403);
+  assert.equal((await request('/contracts',{token:readerToken})).status,403);
+  assert.equal((await request('/rondas',{token:readerToken})).status,403);
+});
+test('admin grants are applied immediately and recorded in audit',async()=>{
+  const result=await request(`/admin/users/${userId}`,{token:adminToken,method:'PATCH',body:{role:'user',ativo:true,cr:null,permissions:{eventos:['view']}}});assert.equal(result.status,200);
+  assert.equal((await request('/eventos/presencas',{token:readerToken,method:'POST',body:{acao:'listar'}})).status,200);
+  assert.equal((await request('/eventos/presencas',{token:readerToken,method:'POST',body:{acao:'adicionarConvidado',name:'Teste'}})).status,403);
+  assert.equal((await request('/eventos/export/csv',{token:readerToken})).status,403);
+  const audit=await request('/admin/audit',{token:adminToken});assert.equal(audit.data[0].action,'user.access.updated');
+});
+test('event mutations persist and failed operations rollback',async()=>{
+  const added=await request('/eventos/presencas',{token:adminToken,method:'POST',body:{acao:'adicionarConvidado',name:'Visitante Teste',group:'interno',detail:'Qualidade'}});assert.equal(added.status,201,JSON.stringify(added));
+  let state=(await request('/eventos/presencas',{token:readerToken,method:'POST',body:{acao:'listar'}})).data.data;
+  assert.equal(state.guests.length,1);const guest=state.guests[0];
+  const check=await request('/eventos/presencas',{token:adminToken,method:'POST',body:{acao:'definirPresenca',id:guest.id,presente:true}});assert.equal(check.status,200,JSON.stringify(check));
+  const invalid=await request('/eventos/presencas',{token:adminToken,method:'POST',body:{acao:'definirPresenca',id:randomUUID(),presente:true}});assert.equal(invalid.status,404);
+  state=(await request('/eventos/presencas',{token:readerToken,method:'POST',body:{acao:'listar'}})).data.data;
+  assert.ok(state.guests[0].arrivedAt);assert.equal(state.history,undefined);
+  assert.equal((await request('/eventos/export/csv',{token:adminToken})).status,200);
+});
+test('Rondas requires a CR even for admins, and rejects grants without one',async()=>{
+  assert.equal((await request('/rondas',{token:adminToken})).status,403);
+  assert.equal((await request(`/admin/users/${userId}`,{token:adminToken,method:'PATCH',body:{role:'user',ativo:true,cr:null,permissions:{rondas:['view']}}})).status,400);
+});
+test('read-only Radar rejects mutations before accessing legacy tables',async()=>{
+  await request(`/admin/users/${userId}`,{token:adminToken,method:'PATCH',body:{role:'user',ativo:true,cr:null,permissions:{radar360:['view']}}});
+  for(const path of ['/contracts','/visits','/tracking','/actions','/punctual-actions']){
+    assert.equal((await request(path,{token:readerToken,method:'POST',body:{}})).status,403,path);
+  }
+});
+test('admin cannot remove their own access',async()=>{
+  assert.equal((await request(`/admin/users/${adminId}`,{token:adminToken,method:'PATCH',body:{role:'user',ativo:false,cr:null,permissions:{}}})).status,400);
+});
+test('deactivation immediately revokes an existing token',async()=>{
+  await request(`/admin/users/${userId}`,{token:adminToken,method:'PATCH',body:{role:'user',ativo:false,cr:null,permissions:{}}});
+  assert.equal((await request('/auth/me',{token:readerToken})).status,401);
+});
+test('removed routes cannot execute MRH or old public event actions',async()=>{
+  for(const path of ['/mrhsabertas','/mrhsdocumentacao','/candidatos','/emae','/rondas/login','/melhorias'])assert.equal((await request(path,{token:adminToken})).status,404,path);
+});
+test('logout revokes server session',async()=>{
+  assert.equal((await request('/auth/logout',{token:adminToken,method:'POST'})).status,204);
+  assert.equal((await request('/auth/me',{token:adminToken})).status,401);
+});
+test('retained Radar CRUD and attachments work under central authentication',async()=>{
+ const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
+ const contract=await request('/contracts',{token,method:'POST',body:{contract:'TEST-001',client:'Cliente de teste',business_partner:'BP de teste',headcount:10}});
+ assert.equal(contract.status,201,JSON.stringify(contract));const id=contract.data.id;
+ const visit=await request('/visits',{token,method:'POST',body:{contract_id:id,visit_date:'2026-11-24',employees_approached:5,root_cause:['Comunicação']}});
+ assert.equal(visit.status,201,JSON.stringify(visit));
+ const tracking=await request('/tracking',{token,method:'POST',body:{contract_id:id,reference_month:'2026-11',headcount:10,turnover:2}});
+ assert.equal(tracking.status,201,JSON.stringify(tracking));
+ const action=await request('/actions',{token,method:'POST',body:{contract_id:id,description:'Plano de teste'}});
+ assert.equal(action.status,201,JSON.stringify(action));
+ const punctual=await request('/punctual-actions',{token,method:'POST',body:{contract_id:id,action_date:'2026-11-24',action_description:'Ação de teste'}});
+ assert.equal(punctual.status,201,JSON.stringify(punctual));
+ for(const route of ['/contracts','/visits','/tracking','/actions','/punctual-actions'])assert.equal((await request(route,{token})).status,200,route);
+ const form=new FormData();form.append('files',new Blob(['anexo de teste'],{type:'text/plain'}),'teste.txt');
+ const uploaded=await fetch(`${base}/actions/${action.data.id}/files`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:form});
+ assert.equal(uploaded.status,200);const files=await uploaded.json();assert.equal(files.length,1);
+ const downloaded=await request(`/actions/${action.data.id}/files/${files[0].id}`,{token});assert.equal(downloaded.data,'anexo de teste');
+ assert.equal((await request(`/actions/${action.data.id}/files/${files[0].id}`,{token,method:'DELETE'})).status,200);
+});
+test('Rondas filters by profile CR and CSV escapes separators and spreadsheet formulas',async()=>{
+ await db.query("UPDATE platform_users SET cr='91826' WHERE id=$1",[adminId]);
+ await db.query("INSERT INTO corp_rondas(tarefa_numero,cr,nome_departamento,nome_roteiro,nome_cliente,nome_guarda,hora_chegada) VALUES(1,'91826','Unidade','Rotina','Cliente, teste','=1+1','2026-11-24 10:00:00'),(2,'99999','Outra unidade','Rotina','Outro cliente','Outra pessoa','2026-11-24 10:00:00')");
+ const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
+ const result=await request('/rondas',{token});assert.equal(result.status,200);assert.equal(result.data.length,1);assert.equal(result.data[0].nome_departamento,'Unidade');
+ const csv=await request('/rondas/export/csv',{token});assert.equal(csv.status,200);assert.ok(csv.data.includes('"Cliente, teste"'));assert.ok(csv.data.includes("'=1+1"));assert.ok(!csv.data.includes('Outra pessoa'));
+});

@@ -1,0 +1,20 @@
+import { PGlite } from '@electric-sql/pglite';
+import { readFile } from 'node:fs/promises';
+import pool from '../src/config/db.js';
+// Actual PostgreSQL engine in WASM; it does not exercise pg TCP pooling or the corporate VPN.
+export async function setupDatabase(){
+  const db=new PGlite();
+  await db.exec(await readFile(new URL('../migrations/001-platform.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/002-automations.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/003-automation-review.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/004-linux-desktop.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/005-automation-observability.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/006-automation-internal-schedule.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/007-tratativas-nc.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/008-evidencias-nc.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/009-auditorias-pf.sql',import.meta.url),'utf8'));
+  const query=async(sql,params)=>{const result=await db.query(sql,params);return {...result,rowCount:result.affectedRows || result.rows.length};};
+  pool.query=query;
+  pool.connect=async()=>({query,release(){}});
+  return db;
+}

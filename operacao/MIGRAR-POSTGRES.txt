@@ -1,0 +1,294 @@
+sh <<'FIM_MIGRACAO_QUALIDADE'
+set -eu
+umask 077
+export PGUSER=postgres
+export PGOPTIONS="-c timezone=UTC"
+: "${PGDATA:?Abra o terminal no container do PostgreSQL}"
+dest=qualidade_v2
+dono=qualidade_app
+stamp=$(date -u +%Y%m%d_%H%M%S)
+ensaio=qualidade_ensaio_$stamp
+# PGDATA pode ser o proprio ponto de montagem. Grave dentro do volume.
+dir="$PGDATA/backup-qualidade-$stamp"
+sql() { psql -XAtq -v ON_ERROR_STOP=1 -d "$1" -c "$2"; }
+existe=$(sql postgres "select count(*) from pg_database where datname in ('$dest','$ensaio')")
+role=$(sql postgres "select count(*) from pg_roles where rolname='$dono'")
+nova=$(sql postgres "select to_regclass('public.platform_users') is not null")
+[ "$existe/$role/$nova" = '0/0/f' ] || { echo 'Interrompido: destino, role ou plataforma ja existem. Confira a tentativa anterior.'; exit 1; }
+mkdir "$dir"
+cd "$dir"
+echo "Backup em $(pwd)"
+pg_dump -Fc -d postgres -f banco-completo.dump
+pg_dumpall --globals-only -l postgres -f globais.sql
+sha256sum banco-completo.dump globais.sql > SHA256SUMS
+createdb -T template0 "$ensaio"
+pg_restore --single-transaction --exit-on-error --no-owner --no-privileges -d "$ensaio" banco-completo.dump
+planos=$(sql "$ensaio" "select tablename from pg_tables where schemaname='public' and tablename in ('actions_plans','action_plans')")
+case "$planos" in action_plans|actions_plans) ;; *) echo 'Confira a tabela de planos no backup.'; exit 1;; esac
+tabs="actions $planos contracts punctual_actions tracking visits corp_rondas corp_rondas_usuarios usuarios sync_control"
+set --
+for t in $tabs; do set -- "$@" -t "public.$t"; done
+seqs=$(sql "$ensaio" "select distinct format('%I.%I',ns.nspname,s.relname) from pg_class s join pg_namespace ns on ns.oid=s.relnamespace join pg_depend d on d.objid=s.oid and d.classid='pg_class'::regclass and d.refclassid='pg_class'::regclass join pg_class t on t.oid=d.refobjid where t.relnamespace='public'::regnamespace and s.relkind='S' and d.deptype in ('a','i') and t.relname in ('actions','$planos','contracts','punctual_actions','tracking','visits','corp_rondas','corp_rondas_usuarios','usuarios','sync_control')")
+for seq in $seqs; do set -- "$@" -t "$seq"; done
+pg_dump -Fc -d "$ensaio" "$@" -f qualidade.dump
+sha256sum qualidade.dump >> SHA256SUMS
+createuser --no-superuser --no-createdb --no-createrole "$dono"
+createdb -T template0 -O "$dono" "$dest"
+if [ "$(sql "$ensaio" "select to_regprocedure('public.uuid_generate_v4()') is not null")" = t ]; then
+  sql "$dest" 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA public'
+fi
+pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --role="$dono" -d "$dest" qualidade.dump
+for banco in postgres "$ensaio" "$dest"; do
+  for t in $tabs; do
+    # Ordenacao por linha completa cobre tabelas sem chave primaria.
+    sql "$banco" "COPY (SELECT to_jsonb(r)::text COLLATE \"C\" AS linha FROM public.$t r ORDER BY linha) TO STDOUT" > linhas.tmp
+    printf '%s ' "$t" >> "$banco.check"
+    sha256sum linhas.tmp >> "$banco.check"
+  done
+  for seq in $seqs; do sql "$banco" "SELECT last_value,is_called FROM $seq" >> "$banco.check"; done
+done
+rm linhas.tmp
+for copia in "$ensaio" "$dest"; do
+  if ! cmp postgres.check "$copia.check"; then echo "Divergencia na copia $copia. Corte interrompido."; exit 1; fi
+done
+if [ "$planos" = actions_plans ]; then sql "$dest" 'ALTER TABLE public.actions_plans RENAME TO action_plans'; fi
+psql -X -q -v ON_ERROR_STOP=1 -d "$dest" -v destino="$dest" <<'SQL_QUALIDADE'
+SET ROLE qualidade_app;
+BEGIN;
+CREATE TABLE platform_migrations(name text PRIMARY KEY, applied_at timestamptz DEFAULT now());
+
+-- 001-platform
+CREATE TABLE IF NOT EXISTS platform_users (
+  id uuid PRIMARY KEY, nome varchar(160) NOT NULL, email varchar(254) NOT NULL UNIQUE,
+  senha_hash text NOT NULL, role text NOT NULL DEFAULT 'user' CHECK(role IN ('admin','user')),
+  ativo boolean NOT NULL DEFAULT false, cr varchar(30), permissions jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT now(), ultimo_login timestamptz
+);
+CREATE TABLE IF NOT EXISTS platform_sessions (
+  id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES platform_users(id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS platform_sessions_user_idx ON platform_sessions(user_id);
+CREATE TABLE IF NOT EXISTS platform_rate_limits(key text PRIMARY KEY,count integer NOT NULL,reset_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS platform_audit (
+  id bigserial PRIMARY KEY, actor_id uuid REFERENCES platform_users(id), action text NOT NULL,
+  target_id text, details jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS platform_events (
+  id text PRIMARY KEY, state jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO platform_events(id,state) VALUES ('principal', '{"version":1,"revision":0,"eventTitle":"Evento Grupo GPS","updatedAt":null,"guests":[],"managers":[],"history":[]}') ON CONFLICT DO NOTHING;
+
+-- Importação preserva hashes; nenhum acesso a aplicações é concedido automaticamente.
+DO $$ BEGIN
+  IF to_regclass('public.usuarios') IS NOT NULL THEN
+    IF EXISTS(SELECT 1 FROM usuarios GROUP BY lower(trim(email)) HAVING count(*)>1) THEN
+      RAISE EXCEPTION 'E-mails duplicados em usuarios. Resolva na cópia de homologação antes de migrar.';
+    END IF;
+    INSERT INTO platform_users(id,nome,email,senha_hash,ativo,ultimo_login)
+    SELECT md5('usuarios:' || id::text)::uuid,nome,lower(trim(email)),senha_hash,coalesce(ativo,false),ultimo_login
+    FROM usuarios ORDER BY id ON CONFLICT(email) DO NOTHING;
+  END IF;
+  IF to_regclass('public.corp_rondas_usuarios') IS NOT NULL THEN
+    IF EXISTS(SELECT 1 FROM corp_rondas_usuarios GROUP BY lower(trim(email)) HAVING count(*)>1) THEN
+      RAISE EXCEPTION 'E-mails duplicados em corp_rondas_usuarios. Resolva antes de migrar.';
+    END IF;
+    INSERT INTO platform_users(id,nome,email,senha_hash,ativo,cr,ultimo_login)
+    SELECT md5('rondas:' || id::text)::uuid,nome,lower(trim(email)),senha_hash,coalesce(ativo,false),cr::text,ultimo_login
+    FROM corp_rondas_usuarios ORDER BY id ON CONFLICT(email) DO NOTHING;
+    UPDATE platform_users p SET cr=r.cr::text FROM corp_rondas_usuarios r
+    WHERE p.email=lower(trim(r.email)) AND p.cr IS NULL;
+  END IF;
+END $$;
+
+INSERT INTO platform_migrations(name) VALUES ('001-platform');
+
+-- 002-automations
+CREATE TABLE automation_agents (
+ id uuid PRIMARY KEY, name varchar(120) NOT NULL, platform text NOT NULL CHECK(platform IN ('windows','linux')),
+ token_hash text NOT NULL UNIQUE, enabled boolean NOT NULL DEFAULT true,
+ instance_id uuid, lease_until timestamptz, last_seen timestamptz, version text,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE automations (
+ id uuid PRIMARY KEY, name varchar(160) NOT NULL, description text NOT NULL DEFAULT '',
+ agent_id uuid NOT NULL REFERENCES automation_agents(id), runtime text NOT NULL CHECK(runtime IN ('python','node')),
+ entrypoint text NOT NULL, arguments jsonb NOT NULL DEFAULT '[]', package_sha256 text NOT NULL,
+ package_bytes bigint NOT NULL, package_root text NOT NULL DEFAULT '', file_count integer NOT NULL,
+ enabled boolean NOT NULL DEFAULT true, desired_state text NOT NULL DEFAULT 'stopped',
+ interval_seconds integer NOT NULL DEFAULT 0 CHECK(interval_seconds=0 OR interval_seconds>=60),
+ timeout_seconds integer NOT NULL DEFAULT 3600 CHECK(timeout_seconds BETWEEN 30 AND 86400),
+ next_run_at timestamptz, last_error text, consecutive_failures integer NOT NULL DEFAULT 0,
+ delete_requested_at timestamptz, deleted_at timestamptz,
+ created_by uuid REFERENCES platform_users(id), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE automation_runs (
+ id uuid PRIMARY KEY, automation_id uuid NOT NULL REFERENCES automations(id),
+ status text NOT NULL CHECK(status IN ('queued','starting','running','paused','succeeded','failed','cancelled')),
+ instance_id uuid, requested_by uuid REFERENCES platform_users(id),
+ queued_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz,
+ exit_code integer, error text, logs text NOT NULL DEFAULT '', log_truncated boolean NOT NULL DEFAULT false,
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX automation_one_active ON automation_runs(automation_id) WHERE status IN ('queued','starting','running','paused');
+CREATE INDEX automation_runs_history ON automation_runs(automation_id,queued_at DESC);
+CREATE TABLE automation_alerts (
+ id bigserial PRIMARY KEY, automation_id uuid NOT NULL REFERENCES automations(id), run_id uuid REFERENCES automation_runs(id),
+ message text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), acknowledged_at timestamptz, acknowledged_by uuid REFERENCES platform_users(id)
+);
+
+INSERT INTO platform_migrations(name) VALUES ('002-automations');
+
+-- 003-automation-review
+CREATE TABLE automation_uploads (
+ id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES platform_users(id),
+ config jsonb NOT NULL, report jsonb NOT NULL, package_info jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL DEFAULT now()+interval '24 hours'
+);
+CREATE INDEX automation_upload_expiry ON automation_uploads(expires_at);
+ALTER TABLE automations ADD COLUMN analysis jsonb;
+ALTER TABLE automation_runs ADD COLUMN preview_until timestamptz;
+ALTER TABLE automation_runs ADD COLUMN preview_jpeg bytea;
+ALTER TABLE automation_runs ADD COLUMN preview_at timestamptz;
+ALTER TABLE automation_runs ADD COLUMN preview_message text;
+CREATE INDEX automation_preview_expiry ON automation_runs(preview_until) WHERE preview_until IS NOT NULL;
+
+INSERT INTO platform_migrations(name) VALUES ('003-automation-review');
+
+-- 004-linux-desktop
+ALTER TABLE automation_agents ADD COLUMN capacity integer NOT NULL DEFAULT 1 CHECK(capacity BETWEEN 1 AND 8);
+ALTER TABLE automation_agents ADD COLUMN capabilities jsonb NOT NULL DEFAULT '[]';
+CREATE TABLE automation_inputs (
+ id uuid PRIMARY KEY,
+ run_id uuid NOT NULL REFERENCES automation_runs(id),
+ actor_id uuid NOT NULL REFERENCES platform_users(id),
+ payload text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ expires_at timestamptz NOT NULL DEFAULT now()+interval '30 seconds'
+);
+CREATE INDEX automation_inputs_run ON automation_inputs(run_id,created_at);
+
+INSERT INTO platform_migrations(name) VALUES ('004-linux-desktop');
+
+-- 005-automation-observability
+ALTER TABLE automation_agents ADD COLUMN health jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE automation_runs ADD COLUMN telemetry jsonb NOT NULL DEFAULT '{}';
+
+INSERT INTO platform_migrations(name) VALUES ('005-automation-observability');
+
+-- 006-automation-internal-schedule
+ALTER TABLE automations ADD COLUMN internal_schedule boolean NOT NULL DEFAULT false;
+
+INSERT INTO platform_migrations(name) VALUES ('006-automation-internal-schedule');
+
+-- 007-tratativas-nc
+CREATE TABLE reg_nc (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ auditoria uuid NOT NULL, pergunta_id uuid NOT NULL, numero integer NOT NULL,
+ pergunta text NOT NULL, contrato text, origem jsonb NOT NULL,
+ presente boolean NOT NULL DEFAULT true, responsavel uuid REFERENCES platform_users(id),
+ prazo date, estado text NOT NULL DEFAULT 'Aberta' CHECK (estado IN ('Aberta','Em tratativa','Tratada')),
+ nota text NOT NULL DEFAULT '', conclusao timestamptz, versao integer NOT NULL DEFAULT 1,
+ UNIQUE(auditoria,pergunta_id)
+);
+CREATE INDEX reg_nc_numero ON reg_nc(numero);
+CREATE TABLE reg_nc_evento (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), nc uuid NOT NULL REFERENCES reg_nc(id),
+ autor uuid NOT NULL REFERENCES platform_users(id), criado timestamptz NOT NULL DEFAULT now(),
+ tipo text NOT NULL, detalhe jsonb NOT NULL
+);
+CREATE INDEX reg_nc_historico ON reg_nc_evento(nc,criado);
+CREATE TABLE reg_nc_sync (id integer PRIMARY KEY CHECK(id=1), ultima timestamptz NOT NULL);
+
+INSERT INTO platform_migrations(name) VALUES ('007-tratativas-nc');
+
+-- 008-evidencias-nc
+CREATE TABLE reg_nc_anexo (
+ id uuid PRIMARY KEY, nc uuid NOT NULL REFERENCES reg_nc(id),
+ autor uuid NOT NULL REFERENCES platform_users(id), criado timestamptz NOT NULL DEFAULT now(),
+ nome text NOT NULL, mime text NOT NULL, arquivo bytea NOT NULL
+);
+CREATE INDEX reg_nc_anexo_nc ON reg_nc_anexo(nc,criado);
+
+INSERT INTO platform_migrations(name) VALUES ('008-evidencias-nc');
+
+-- 009-auditorias-pf
+CREATE TABLE reg_auditoria (auditoria uuid PRIMARY KEY, numero integer NOT NULL, contrato text, origem jsonb NOT NULL);
+
+INSERT INTO platform_migrations(name) VALUES ('009-auditorias-pf');
+
+-- 010-acessos-legados
+-- Os IDs determinísticos vêm de 001-platform. Só inicializamos permissões de
+-- contas importadas ainda sem acesso; decisões administrativas são preservadas.
+DO $$
+BEGIN
+  IF to_regclass('public.usuarios') IS NOT NULL AND to_regclass('public.corp_rondas_usuarios') IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM usuarios u JOIN corp_rondas_usuarios r
+               ON lower(trim(r.email)) = lower(trim(u.email))) THEN
+      RAISE EXCEPTION 'Há e-mails nas duas origens. Defina o acesso dos casos coincidentes na cópia antes de continuar.';
+    END IF;
+  END IF;
+  IF to_regclass('public.usuarios') IS NOT NULL THEN
+    UPDATE platform_users p SET permissions='{"radar360":["view"]}'::jsonb
+      FROM usuarios u WHERE p.id=md5('usuarios:' || u.id::text)::uuid
+        AND p.email=lower(trim(u.email)) AND p.role='user' AND p.permissions='{}'::jsonb;
+  END IF;
+  IF to_regclass('public.corp_rondas_usuarios') IS NOT NULL THEN
+    UPDATE platform_users p SET permissions='{"rondas":["view"]}'::jsonb
+      FROM corp_rondas_usuarios r WHERE p.id=md5('rondas:' || r.id::text)::uuid
+        AND p.email=lower(trim(r.email)) AND p.role='user' AND p.permissions='{}'::jsonb;
+  END IF;
+END $$;
+
+INSERT INTO platform_migrations(name) VALUES ('010-acessos-legados');
+COMMIT;
+-- Rodar via psql, apenas na cópia já migrada. Qualquer erro desfaz a transação.
+\set ON_ERROR_STOP on
+BEGIN;
+SELECT set_config('qualidade.destino', :'destino', true);
+DO $$
+BEGIN
+  IF current_database() IS DISTINCT FROM current_setting('qualidade.destino')
+     OR current_database() IN ('postgres','template0','template1') THEN
+    RAISE EXCEPTION 'O banco conectado deve ser o novo destino indicado.';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.platform_migrations WHERE name='010-acessos-legados') THEN
+    RAISE EXCEPTION 'Aplique as migrações e confira os acessos antes da organização.';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM (
+      SELECT id::text AS origem_id,email,senha_hash,ativo,'usuarios:' AS prefixo,'radar360' AS app FROM public.usuarios
+      UNION ALL
+      SELECT id::text,email,senha_hash,ativo,'rondas:','rondas' FROM public.corp_rondas_usuarios
+    ) s LEFT JOIN public.platform_users p ON p.id=md5(s.prefixo||s.origem_id)::uuid
+    WHERE p.id IS NULL OR p.email IS DISTINCT FROM lower(trim(s.email))
+       OR p.senha_hash IS DISTINCT FROM s.senha_hash OR p.ativo IS DISTINCT FROM coalesce(s.ativo,false)
+       OR p.role <> 'user' OR p.permissions <> jsonb_build_object(s.app,jsonb_build_array('view'))
+  ) THEN
+    RAISE EXCEPTION 'Conta, hash, situação ou acesso divergente da origem. Corte interrompido.';
+  END IF;
+END $$;
+
+CREATE SCHEMA bp;
+CREATE SCHEMA rondas;
+CREATE SCHEMA legado;
+ALTER TABLE public.contracts SET SCHEMA bp;
+ALTER TABLE public.actions SET SCHEMA bp;
+ALTER TABLE public.action_plans SET SCHEMA bp;
+ALTER TABLE public.punctual_actions SET SCHEMA bp;
+ALTER TABLE public.tracking SET SCHEMA bp;
+ALTER TABLE public.visits SET SCHEMA bp;
+ALTER TABLE public.corp_rondas SET SCHEMA rondas;
+ALTER TABLE public.sync_control SET SCHEMA rondas;
+ALTER TABLE public.usuarios SET SCHEMA legado;
+ALTER TABLE public.corp_rondas_usuarios SET SCHEMA legado;
+
+-- As consultas da aplicação usam nomes lógicos; credenciais legadas ficam
+-- fora do caminho padrão. Índices e sequências próprias acompanham a tabela.
+SELECT format('ALTER DATABASE %I SET search_path TO public, bp, rondas',current_database()) \gexec
+COMMIT;
+
+SQL_QUALIDADE
+sha256sum -c SHA256SUMS
+echo "MIGRACAO CONCLUIDA. Banco: $dest. Backup: $(pwd)"
+FIM_MIGRACAO_QUALIDADE

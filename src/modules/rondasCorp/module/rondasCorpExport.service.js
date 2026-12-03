@@ -2,39 +2,9 @@ import * as repo from "./rondasCorpExport.repository.js";
 
 /**
  * =====================================================
- * NORMALIZAÇÃO DOS CRs
- * =====================================================
- * Aceita:
- * - 91962
- * - "91962"
- * - "91962,91826"
- * - [91962, 91826]
- * - ["91962", "91826"]
- *
- * Remove valores vazios, inválidos e duplicados.
- */
-function normalizarCRs(cr) {
-  if (cr === null || cr === undefined) {
-    return [];
-  }
-
-  const valores = Array.isArray(cr) ? cr : [cr];
-
-  return [
-    ...new Set(
-      valores
-        .flatMap(valor => String(valor ?? "").split(","))
-        .map(valor => valor.trim())
-        .filter(valor => /^\d+$/.test(valor))
-    ),
-  ];
-}
-
-/**
- * =====================================================
  * LISTAGEM PARA FRONTEND (JSON)
  * =====================================================
- * 🔒 FILTRADO PELOS CRs AUTORIZADOS DO PERFIL
+ * 🔒 FILTRADO PELO CR DO PERFIL
  * 📅 FILTRO OPCIONAL POR DATA
  * ⏰ FILTRO OPCIONAL POR HORA
  * 🧭 FILTRO OPCIONAL POR ROTEIRO
@@ -49,15 +19,12 @@ export async function listarRondas({
   limit = 50,
   offset = 0,
 }) {
-  const crs = normalizarCRs(cr);
-
-  // Segurança: impede consultas sem CR autorizado
-  if (crs.length === 0) {
-    throw new Error("Nenhum CR autorizado no perfil");
+  if (!cr) {
+    throw new Error("CR do perfil não informado");
   }
 
   return repo.listarRondas({
-    cr: crs,
+    cr,
     dataInicio: dataInicio || null,
     dataFim: dataFim || null,
     horaInicio: horaInicio || null,
@@ -78,7 +45,6 @@ function formatDateBR(date) {
   if (!date) return "";
 
   const d = new Date(date);
-
   if (isNaN(d.getTime())) return "";
 
   const pad = (n) => String(n).padStart(2, "0");
@@ -106,7 +72,6 @@ function formatDateHoraHeader(data, hora) {
   const horaFinal = h.length === 5 ? `${h}:00` : h;
 
   const [yyyy, mm, dd] = data.split("-");
-
   return `${Number(dd)}/${Number(mm)}/${yyyy} ${horaFinal}`;
 }
 
@@ -114,7 +79,7 @@ function formatDateHoraHeader(data, hora) {
  * =====================================================
  * EXPORTAÇÃO CSV
  * =====================================================
- * 🔒 FILTRADO PELOS CRs AUTORIZADOS DO PERFIL
+ * 🔒 FILTRADO PELO CR DO PERFIL
  * 📅⏰ FILTRO POR INTERVALO DATA/HORA
  * ❌ SEM PAGINAÇÃO
  *
@@ -132,20 +97,12 @@ export async function gerarCsvRondas({
   horaFim,
   roteiro,
 }) {
-  const crs = normalizarCRs(cr);
-
-  // Segurança: impede exportações sem CR autorizado
-  if (crs.length === 0) {
-    throw new Error("Nenhum CR autorizado no perfil");
+  if (!cr) {
+    throw new Error("CR do perfil não informado");
   }
 
-  /**
-   * =====================================================
-   * CONSULTA TODOS OS CRs AUTORIZADOS
-   * =====================================================
-   */
   const dados = await repo.listarRondasParaCsv(
-    crs,
+    cr,
     dataInicio || null,
     dataFim || null,
     horaInicio || null,
@@ -174,15 +131,8 @@ export async function gerarCsvRondas({
   let linhaPeriodo = "Dados Historicos";
 
   if (dataInicio || dataFim) {
-    const inicio = formatDateHoraHeader(
-      dataInicio,
-      horaInicio
-    );
-
-    const fim = formatDateHoraHeader(
-      dataFim,
-      horaFim
-    );
+    const inicio = formatDateHoraHeader(dataInicio, horaInicio);
+    const fim = formatDateHoraHeader(dataFim, horaFim);
 
     if (inicio && fim) {
       linhaPeriodo += ` ${inicio} Para ${fim}`;
@@ -192,28 +142,16 @@ export async function gerarCsvRondas({
   }
 
   /**
-   * =====================================================
-   * FORMATAÇÃO DOS VALORES DO CSV
-   * =====================================================
-   * Mantém o comportamento original.
+   * Escape seguro para CSV (Excel-safe)
    */
   const escape = (value) => {
-    if (value === null || value === undefined) {
-      return "";
-    }
-
-    return String(value);
+    const text=String(value ?? '');
+    return '"'+(/^[=+@\-\t\r]/.test(text) ? "'"+text : text).replaceAll('"','""')+'"';
   };
 
-  /**
-   * =====================================================
-   * MONTAGEM DO CSV
-   * =====================================================
-   */
   const lines = [
-    linhaPeriodo,
-    headers.join(","),
-
+    linhaPeriodo,        // Linha 1 — título
+    headers.join(","),   // Linha 2 — cabeçalho
     ...dados.map((row) =>
       headers
         .map((header) => {

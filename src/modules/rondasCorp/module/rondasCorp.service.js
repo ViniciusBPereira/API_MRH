@@ -39,5 +39,6 @@ export async function sincronizarRondasCorp() {
   } catch (error) {
     console.error("[SERVICE][RONDAS] ERRO NA SINCRONIZAÇÃO");
     console.error(error);
+    throw error;
   }
 }

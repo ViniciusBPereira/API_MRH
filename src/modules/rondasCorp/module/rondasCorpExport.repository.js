@@ -4,7 +4,7 @@ import pool from "../../../config/db.js";
  * =====================================================
  * LISTAGEM PARA FRONTEND
  * =====================================================
- * 🔒 Filtrado por um ou múltiplos CRs
+ * 🔒 Filtrado por CR
  * 📅⏰ Filtro opcional por INTERVALO DATETIME
  * 🧭 Filtro opcional por ROTEIRO (contém)
  *
@@ -25,19 +25,11 @@ export async function listarRondas({
   limit = 50,
   offset = 0,
 }) {
-  const crs = normalizarCRs(cr);
-
-  // Segurança: não retorna dados sem CR autorizado
-  if (crs.length === 0) {
-    return [];
-  }
-
-  const params = [crs];
-
+  const params = [cr];
   const where = [
-    "cr = ANY($1)",
+    "cr = $1",
     "nome_roteiro NOT ILIKE '%visita%'",
-    "nome_guarda NOT ILIKE 'sistema'",
+    "nome_guarda NOT ILIKE 'sistema'", // 👈 NOVO FILTRO
   ];
 
   /**
@@ -55,7 +47,6 @@ export async function listarRondas({
       : "9999-12-31 23:59:59";
 
     params.push(dtInicio, dtFim);
-
     where.push(
       `hora_chegada BETWEEN $${params.length - 1} AND $${params.length}`
     );
@@ -68,10 +59,7 @@ export async function listarRondas({
    */
   if (roteiro) {
     params.push(`%${roteiro}%`);
-
-    where.push(
-      `nome_roteiro ILIKE $${params.length}`
-    );
+    where.push(`nome_roteiro ILIKE $${params.length}`);
   }
 
   params.push(limit, offset);
@@ -101,8 +89,6 @@ export async function listarRondas({
  * =====================================================
  * EXPORTAÇÃO CSV
  * =====================================================
- * 🔒 Filtrado por um ou múltiplos CRs
- *
  * ❌ EXCLUI automaticamente:
  *   - nome_roteiro contendo "Visita"
  *   - nome_guarda = "Sistema"
@@ -115,26 +101,13 @@ export async function listarRondasParaCsv(
   horaFim,
   roteiro,
 ) {
-  const crs = normalizarCRs(cr);
-
-  // Segurança: não retorna dados sem CR autorizado
-  if (crs.length === 0) {
-    return [];
-  }
-
-  const params = [crs];
-
+  const params = [cr];
   const where = [
-    "cr = ANY($1)",
+    "cr = $1",
     "nome_roteiro NOT ILIKE '%visita%'",
-    "nome_guarda NOT ILIKE 'sistema'",
+    "nome_guarda NOT ILIKE 'sistema'", // 👈 NOVO FILTRO
   ];
 
-  /**
-   * =====================================================
-   * INTERVALO DATETIME
-   * =====================================================
-   */
   if (dataInicio || dataFim) {
     const dtInicio = dataInicio
       ? `${dataInicio} ${normalizarHora(horaInicio) || "00:00:00"}`
@@ -145,23 +118,14 @@ export async function listarRondasParaCsv(
       : "9999-12-31 23:59:59";
 
     params.push(dtInicio, dtFim);
-
     where.push(
       `hora_chegada BETWEEN $${params.length - 1} AND $${params.length}`
     );
   }
 
-  /**
-   * =====================================================
-   * ROTEIRO (CONTÉM)
-   * =====================================================
-   */
   if (roteiro) {
     params.push(`%${roteiro}%`);
-
-    where.push(
-      `nome_roteiro ILIKE $${params.length}`
-    );
+    where.push(`nome_roteiro ILIKE $${params.length}`);
   }
 
   const result = await pool.query(
@@ -184,46 +148,11 @@ export async function listarRondasParaCsv(
 
 /**
  * =====================================================
- * NORMALIZA CRs
- * =====================================================
- * Aceita:
- *
- * 91962
- * "91962"
- * "91962,91826"
- * [91962, 91826]
- * ["91962", "91826"]
- *
- * Remove:
- * - Valores vazios
- * - Valores inválidos
- * - CRs duplicados
- */
-function normalizarCRs(cr) {
-  if (cr === null || cr === undefined) {
-    return [];
-  }
-
-  const valores = Array.isArray(cr) ? cr : [cr];
-
-  return [
-    ...new Set(
-      valores
-        .flatMap(valor => String(valor ?? "").split(","))
-        .map(valor => valor.trim())
-        .filter(valor => /^\d+$/.test(valor))
-    ),
-  ];
-}
-
-/**
- * =====================================================
  * NORMALIZA HORA
  * =====================================================
  */
 function normalizarHora(hora) {
   if (!hora) return null;
-
   return hora.length === 5 ? `${hora}:00` : hora;
 }
 

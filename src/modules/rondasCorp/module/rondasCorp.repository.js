@@ -29,16 +29,14 @@ export async function buscarRondasCorp() {
     INNER JOIN dbo.recurso
       ON recurso.codigohash = tarefa.finalizadoporhash
     WHERE
-      (
-        tarefa.estruturanivel2 LIKE '91826%' OR
-        tarefa.estruturanivel2 LIKE '91962%' OR
-        tarefa.estruturanivel2 LIKE '91858%'
-      )
-      AND tarefa.terminoreal >= TIMESTAMP '2026-10-22 00:00:00'
+      LEFT(tarefa.estruturanivel2, 5) = ANY($1::text[])
+      AND tarefa.terminoreal >= $2::timestamp
     ORDER BY tarefa.numero
   `;
 
-  const result = await corpPool.query(query);
+  const crs=(process.env.RONDAS_CRS || '').split(',').map(v=>v.trim()).filter(Boolean);
+  if(!crs.length) throw new Error('Configure RONDAS_CRS antes de iniciar o worker.');
+  const result = await corpPool.query(query,[crs,process.env.RONDAS_SYNC_FROM || '2026-10-16 00:00:00']);
   return result.rows;
 }
 

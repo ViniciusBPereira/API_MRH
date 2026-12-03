@@ -1,34 +1,41 @@
 {
-  "name": "backend",
-  "version": "1.0.0",
+  "name": "qualidade-backend",
+  "version": "2.0.0",
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
     "start": "node src/server.js",
-    "dev": "nodemon src/server.js"
+    "dev": "node --watch src/server.js",
+    "worker": "node src/worker.js",
+    "migrate": "node scripts/migrate.js",
+    "admin": "node scripts/admin.js",
+    "import:presencas": "node scripts/import-presencas.js",
+    "test": "node --test test/*.test.js",
+    "local": "node scripts/local.js",
+    "preflight": "node scripts/preflight.js",
+    "verify:data": "node scripts/verify-data.js",
+    "export:presencas": "node scripts/export-presencas.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
-    "axios": "^1.15.0",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
-    "csv-parse": "^6.1.0",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.0.2",
-    "node-cache": "^5.1.2",
-    "node-cron": "^4.2.1",
     "pg": "^8.16.3",
-    "socket.io": "^4.8.3",
-    "web-push": "^3.6.7",
-    "xlsx": "^0.18.5"
+    "yauzl": "^3.4.0",
+    "nodemailer": "^10.6.2"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.0",
     "nodemon": "^3.1.11"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

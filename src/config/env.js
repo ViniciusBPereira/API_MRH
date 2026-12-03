@@ -1,9 +1,8 @@
 import dotenv from "dotenv";
-dotenv.config();
+dotenv.config({quiet:true});
 
 export default {
   PORT: process.env.PORT,
-  API_TOKEN: process.env.API_TOKEN,
 
   // Banco LOCAL
   DB_HOST: process.env.DB_HOST,
@@ -19,6 +18,5 @@ export default {
   CORP_DB_PASS: process.env.CORP_DB_PASS,
   CORP_DB_NAME: process.env.CORP_DB_NAME,
 
-  REGISTER: process.env.REGISTER,
   JWT_SECRET: process.env.JWT_SECRET,
 };

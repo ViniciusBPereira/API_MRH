@@ -1,3 +1,4 @@
+import { attachmentPath } from '../../platform/files.js';
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
@@ -165,7 +166,7 @@ export async function downloadFile(req, res) {
 
     const file = await actionService.getFile(id, fileId);
 
-    const filePath = path.join(process.cwd(), file.path);
+    const filePath = attachmentPath(file.path);
 
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({
@@ -227,7 +228,7 @@ export async function deleteFile(req, res) {
 
     const file = await actionService.removeFile(id, fileId);
 
-    const filePath = path.join(process.cwd(), file.path);
+    const filePath = attachmentPath(file.path);
 
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);

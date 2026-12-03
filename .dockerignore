@@ -1,0 +1,14 @@
+node_modules
+.env*
+.local
+uploads
+data
+test
+dev
+*.log
+
+**/automation-storage/
+**/workspaces/
+**/config.json
+**/__pycache__/
+**/.venv/

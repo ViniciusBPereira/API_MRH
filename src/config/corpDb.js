@@ -12,8 +12,8 @@ const corpPool = new Pool({
   ssl: false, // via VPN
   max: 10, // pool controlado
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 0,
-  statement_timeout: 0 // sem timeout de query
+  connectionTimeoutMillis: 15000,
+  statement_timeout: 180000
 });
 
 export default corpPool;

@@ -146,9 +146,7 @@ class VisitRepository {
 
     const diagnosisJson = this.normalizeJson(data.diagnosis, {});
 
-    console.log("[REPOSITORY] root_cause JSON:", rootCauseJson);
 
-    console.log("[REPOSITORY] diagnosis JSON:", diagnosisJson);
 
     const sql = `
       INSERT INTO visits (
@@ -260,18 +258,12 @@ class VisitRepository {
       diagnosisJson,
     ];
 
-    console.log("[REPOSITORY] CREATE VISIT values:", values);
-
     try {
       const { rows } = await pool.query(sql, values);
 
       return rows[0] || null;
     } catch (error) {
       console.error("[REPOSITORY] CREATE VISIT SQL ERROR:", error);
-
-      console.error("[REPOSITORY] rootCauseJson:", rootCauseJson);
-
-      console.error("[REPOSITORY] diagnosisJson:", diagnosisJson);
 
       throw error;
     }
@@ -368,18 +360,12 @@ class VisitRepository {
       id,
     ];
 
-    console.log("[REPOSITORY] UPDATE VISIT values:", values);
-
     try {
       const { rows } = await pool.query(sql, values);
 
       return rows[0] || null;
     } catch (error) {
       console.error("[REPOSITORY] UPDATE VISIT SQL ERROR:", error);
-
-      console.error("[REPOSITORY] rootCauseJson:", rootCauseJson);
-
-      console.error("[REPOSITORY] diagnosisJson:", diagnosisJson);
 
       throw error;
     }
@@ -432,8 +418,8 @@ class VisitRepository {
         WHERE contract_id = $1
           AND visit_date = $2
           AND (
-            $3::uuid IS NULL
-            OR id <> $3
+            $3::text IS NULL
+            OR id::text <> $3::text
           )
       ) AS exists;
     `;
