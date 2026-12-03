@@ -92,7 +92,6 @@ export async function gerarCsvRondas({
    * =====================================================
    */
   const headers = [
-    "CR",
     "Nome do Departamento",
     "Nome do Roteiro",
     "Nome do Cliente",
@@ -118,12 +117,10 @@ export async function gerarCsvRondas({
     }
   }
 
-  /**
-   * Escape seguro para CSV (Excel-safe)
-   */
-  const escape = (value) => {
-    const text=String(value ?? '');
-    return '"'+(/^[=+@\-\t\r]/.test(text) ? "'"+text : text).replaceAll('"','""')+'"';
+  // O importador do Inova espera cinco campos sem delimitadores de texto.
+  const campo = (valor) => {
+    const texto = String(valor ?? '').replaceAll('"', '').replace(/[^\S\r\n]*[,\r\n][,\s]*/g, ' ');
+    return /^\s*[=+@-]|^[\t\r]/.test(texto) ? "'" + texto : texto;
   };
 
   const lines = [
@@ -131,7 +128,7 @@ export async function gerarCsvRondas({
     headers.join(","),   // Linha 2 — cabeçalho
     ...dados.map((row) =>
       headers
-        .map((header) => escape(row[header]))
+        .map((header) => campo(row[header]))
         .join(","),
     ),
   ];

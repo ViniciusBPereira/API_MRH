@@ -133,7 +133,6 @@ export async function listarRondasParaCsv(
   const result = await pool.query(
     `
     SELECT
-      cr AS "CR",
       nome_departamento AS "Nome do Departamento",
       nome_roteiro      AS "Nome do Roteiro",
       nome_cliente      AS "Nome do Cliente",

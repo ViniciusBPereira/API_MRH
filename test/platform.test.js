@@ -89,9 +89,9 @@ test('Rondas applies the same CR grants to the list and CSV and revokes immediat
   assert.deepEqual(list.data.map(row => row.cr).sort(),['00101','00102']);
   const csv = await request('/rondas/export/csv',{token:readerToken});
   assert.equal(csv.status,200);
-  assert.match(csv.data,/00101/);
-  assert.match(csv.data,/00102/);
-  assert.doesNotMatch(csv.data,/00103/);
+  assert.match(csv.data,/Ronda A/);
+  assert.match(csv.data,/Ronda B/);
+  assert.doesNotMatch(csv.data,/Ronda C/);
   assert.equal((await grant(['00102'])).status,200);
   assert.deepEqual((await request('/rondas',{token:readerToken})).data.map(row=>row.cr),['00102']);
 });
@@ -134,14 +134,18 @@ test('retained Radar CRUD and attachments work under central authentication',asy
  const downloaded=await request(`/actions/${action.data.id}/files/${files[0].id}`,{token});assert.equal(downloaded.data,'anexo de teste');
  assert.equal((await request(`/actions/${action.data.id}/files/${files[0].id}`,{token,method:'DELETE'})).status,200);
 });
-test('Rondas filters by profile CR and CSV escapes separators and spreadsheet formulas',async()=>{
+test('Rondas filters by profile CR and CSV preserves five unquoted columns and spreadsheet formulas',async()=>{
  await db.query("UPDATE platform_users SET cr='91826' WHERE id=$1",[adminId]);
- await db.query("INSERT INTO corp_rondas(tarefa_numero,cr,nome_departamento,nome_roteiro,nome_cliente,nome_guarda,hora_chegada) VALUES(1,'91826','Unidade','Rotina','Cliente, teste','=1+1','2026-12-03 07:00:00'),(2,'99999','Outra unidade','Rotina','Outro cliente','Outra pessoa','2026-12-03 07:00:00')");
+ await db.query("INSERT INTO corp_rondas(tarefa_numero,cr,nome_departamento,nome_roteiro,nome_cliente,nome_guarda,hora_chegada) VALUES(1,'91826','Unidade','Rotina','Cliente, \"teste\"\nNorte','=1+1','2026-12-03 07:00:00'),(2,'99999','Outra unidade','Rotina','Outro cliente','Outra pessoa','2026-12-03 07:00:00')");
  const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
  const result=await request('/rondas',{token});assert.equal(result.status,200);assert.equal(result.data.length,1);assert.equal(result.data[0].nome_departamento,'Unidade');
  const sete=await request('/rondas?dataInicio=2026-12-03&dataFim=2026-12-03&horaInicio=07:00&horaFim=07:59',{token});
  assert.deepEqual(sete.data.map(r=>r.hora_chegada),['2026-12-03T07:00:00']);
- const csv=await request('/rondas/export/csv',{token});assert.equal(csv.status,200);assert.ok(csv.data.includes('03/12/2026 07:00:00'));assert.ok(csv.data.includes('"Cliente, teste"'));assert.ok(csv.data.includes("'=1+1"));assert.ok(!csv.data.includes('Outra pessoa'));
+ const csv=await request('/rondas/export/csv',{token});assert.equal(csv.status,200);assert.ok(csv.data.includes('03/12/2026 07:00:00'));assert.ok(csv.data.includes('Cliente teste Norte'));assert.ok(!csv.data.includes('"'));assert.ok(csv.data.includes("'=1+1"));assert.ok(!csv.data.includes('Outra pessoa'));
+ const original=await fetch(base+'/rondas/export/csv?dataInicio=2026-12-03&horaInicio=00:00&dataFim=2026-12-03&horaFim=23:59',{headers:{Authorization:`Bearer ${token}`}});
+ assert.equal(original.headers.get('content-disposition'),'attachment; filename=XRLssj_DLGA.csv');
+ const expected="\ufeffDados Historicos 3/12/2026 00:00:00 Para 3/12/2026 23:59:00\nNome do Departamento,Nome do Roteiro,Nome do Cliente,Nome do Guarda,Hora chegada\nUnidade,Rotina,Cliente teste Norte,'=1+1,03/12/2026 07:00:00";
+ assert.deepEqual(Buffer.from(await original.arrayBuffer()),Buffer.from(expected));
 });
 
 test('worker preserves the GPS wall clock through read and upsert', async t=>{
