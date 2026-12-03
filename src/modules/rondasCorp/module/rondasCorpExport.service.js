@@ -37,30 +37,6 @@ export async function listarRondas({
 
 /**
  * =====================================================
- * FORMATA DATA PARA PADRÃO BR (CSV)
- * =====================================================
- * DD/MM/YYYY HH:mm:ss
- */
-function formatDateBR(date) {
-  if (!date) return "";
-
-  const d = new Date(date);
-  if (isNaN(d.getTime())) return "";
-
-  const pad = (n) => String(n).padStart(2, "0");
-
-  return (
-    `${pad(d.getDate())}/` +
-    `${pad(d.getMonth() + 1)}/` +
-    `${d.getFullYear()} ` +
-    `${pad(d.getHours())}:` +
-    `${pad(d.getMinutes())}:` +
-    `${pad(d.getSeconds())}`
-  );
-}
-
-/**
- * =====================================================
  * FORMATA DATA + HORA PARA CABEÇALHO CSV
  * =====================================================
  * Saída: 26/1/2026 7:00:00
@@ -155,15 +131,7 @@ export async function gerarCsvRondas({
     headers.join(","),   // Linha 2 — cabeçalho
     ...dados.map((row) =>
       headers
-        .map((header) => {
-          let value = row[header];
-
-          if (header === "Hora chegada") {
-            value = formatDateBR(value);
-          }
-
-          return escape(value);
-        })
+        .map((header) => escape(row[header]))
         .join(","),
     ),
   ];

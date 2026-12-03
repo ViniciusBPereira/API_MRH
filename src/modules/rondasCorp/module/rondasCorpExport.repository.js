@@ -73,10 +73,11 @@ export async function listarRondas({
       nome_roteiro,
       nome_cliente,
       nome_guarda,
-      hora_chegada
+      -- Preserve a hora local do timestamp sem fuso ao serializar o JSON.
+      to_char(hora_chegada, 'YYYY-MM-DD"T"HH24:MI:SS') AS hora_chegada
     FROM corp_rondas
     WHERE ${where.join(" AND ")}
-    ORDER BY hora_chegada DESC, tarefa_numero DESC
+    ORDER BY corp_rondas.hora_chegada DESC, tarefa_numero DESC
     LIMIT $${params.length - 1}
     OFFSET $${params.length}
     `,
@@ -137,7 +138,7 @@ export async function listarRondasParaCsv(
       nome_roteiro      AS "Nome do Roteiro",
       nome_cliente      AS "Nome do Cliente",
       nome_guarda       AS "Nome do Guarda",
-      hora_chegada      AS "Hora chegada"
+      to_char(hora_chegada, 'DD/MM/YYYY HH24:MI:SS') AS "Hora chegada"
     FROM corp_rondas
     WHERE ${where.join(" AND ")}
     ORDER BY hora_chegada DESC, tarefa_numero DESC

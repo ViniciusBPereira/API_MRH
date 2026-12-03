@@ -21,7 +21,8 @@ export async function buscarRondasCorp() {
       split_part(tarefa.estruturahierarquiadescricao, '/', 6) AS nome_cliente,
       recurso.nome AS nome_guarda,
       NULL AS numero_dispositivo,
-      tarefa.terminoreal AS hora_chegada,
+      -- O DW guarda a hora civil sem fuso. Texto preserva também os microssegundos no upsert.
+      to_char(tarefa.terminoreal, 'YYYY-MM-DD HH24:MI:SS.US') AS hora_chegada,
       NULL AS evento,
       NULL AS processing_mode_for_alarm,
       NULL AS remark

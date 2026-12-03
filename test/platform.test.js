@@ -136,8 +136,34 @@ test('retained Radar CRUD and attachments work under central authentication',asy
 });
 test('Rondas filters by profile CR and CSV escapes separators and spreadsheet formulas',async()=>{
  await db.query("UPDATE platform_users SET cr='91826' WHERE id=$1",[adminId]);
- await db.query("INSERT INTO corp_rondas(tarefa_numero,cr,nome_departamento,nome_roteiro,nome_cliente,nome_guarda,hora_chegada) VALUES(1,'91826','Unidade','Rotina','Cliente, teste','=1+1','2026-11-24 10:00:00'),(2,'99999','Outra unidade','Rotina','Outro cliente','Outra pessoa','2026-11-24 10:00:00')");
+ await db.query("INSERT INTO corp_rondas(tarefa_numero,cr,nome_departamento,nome_roteiro,nome_cliente,nome_guarda,hora_chegada) VALUES(1,'91826','Unidade','Rotina','Cliente, teste','=1+1','2026-12-03 07:00:00'),(2,'99999','Outra unidade','Rotina','Outro cliente','Outra pessoa','2026-12-03 07:00:00')");
  const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
  const result=await request('/rondas',{token});assert.equal(result.status,200);assert.equal(result.data.length,1);assert.equal(result.data[0].nome_departamento,'Unidade');
- const csv=await request('/rondas/export/csv',{token});assert.equal(csv.status,200);assert.ok(csv.data.includes('"Cliente, teste"'));assert.ok(csv.data.includes("'=1+1"));assert.ok(!csv.data.includes('Outra pessoa'));
+ const sete=await request('/rondas?dataInicio=2026-12-03&dataFim=2026-12-03&horaInicio=07:00&horaFim=07:59',{token});
+ assert.deepEqual(sete.data.map(r=>r.hora_chegada),['2026-12-03T07:00:00']);
+ const csv=await request('/rondas/export/csv',{token});assert.equal(csv.status,200);assert.ok(csv.data.includes('03/12/2026 07:00:00'));assert.ok(csv.data.includes('"Cliente, teste"'));assert.ok(csv.data.includes("'=1+1"));assert.ok(!csv.data.includes('Outra pessoa'));
+});
+
+test('worker preserves the GPS wall clock through read and upsert', async t=>{
+  const {default:corp}=await import('../src/config/corpDb.js');
+  const {buscarRondasCorp,upsertRondasBatch}=await import('../src/modules/rondasCorp/module/rondasCorp.repository.js');
+  await db.exec(`
+    CREATE SCHEMA dbo;
+    CREATE TABLE dbo.tarefa(numero bigint,estruturanivel2 text,estruturahierarquiadescricao text,nome text,terminoreal timestamp,finalizadoporhash text);
+    CREATE TABLE dbo.recurso(codigohash text,nome text);
+    INSERT INTO dbo.recurso VALUES ('abc','Guarda');
+    INSERT INTO dbo.tarefa VALUES (700,'91826','/a/b/c/d/e','Rotina','2026-12-03 09:18:30.241123','abc');
+  `);
+  t.mock.method(corp,'query',(sql,args)=>db.query(sql,args));
+  const prev = process.env.RONDAS_CRS, from=process.env.RONDAS_SYNC_FROM;
+  try{
+    process.env.RONDAS_CRS='91826'; process.env.RONDAS_SYNC_FROM='2026-12-01';
+    const rows=await buscarRondasCorp();
+    assert.equal(rows[0].hora_chegada,'2026-12-03 09:18:30.241123');
+    await upsertRondasBatch(rows);
+    assert.equal((await db.query('SELECT hora_chegada::text AS hora FROM corp_rondas WHERE tarefa_numero=700')).rows[0].hora,rows[0].hora_chegada);
+  }finally{
+    if(prev===undefined) delete process.env.RONDAS_CRS; else process.env.RONDAS_CRS=prev;
+    if(from===undefined) delete process.env.RONDAS_SYNC_FROM; else process.env.RONDAS_SYNC_FROM=from;
+  }
 });
