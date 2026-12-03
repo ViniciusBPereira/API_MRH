@@ -13,6 +13,7 @@ export async function setupDatabase(){
   await db.exec(await readFile(new URL('../migrations/007-tratativas-nc.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../migrations/008-evidencias-nc.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../migrations/009-auditorias-pf.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/011-rondas-multiplos-crs.sql',import.meta.url),'utf8'));
   const query=async(sql,params)=>{const result=await db.query(sql,params);return {...result,rowCount:result.affectedRows || result.rows.length};};
   pool.query=query;
   pool.connect=async()=>({query,release(){}});

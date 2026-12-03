@@ -55,16 +55,23 @@ router.post('/auth/password',async(req,res)=>{
   catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
 });
 router.get('/admin/users',adminOnly,async(req,res)=>{
-  const {rows}=await pool.query('SELECT id,nome,email,role,ativo,cr,permissions,created_at,ultimo_login FROM platform_users ORDER BY created_at DESC');
+  const {rows}=await pool.query('SELECT id,nome,email,role,ativo,cr,crs,permissions,created_at,ultimo_login FROM platform_users ORDER BY created_at DESC');
   res.json({users:rows,applications});
 });
 router.get('/admin/audit',adminOnly,async(req,res)=>{
   const {rows}=await pool.query(`SELECT a.*,u.nome AS actor FROM platform_audit a LEFT JOIN platform_users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT 100`);res.json(rows);
 });
 router.patch('/admin/users/:id',adminOnly,async(req,res)=>{
-  const {role,ativo,permissions,cr}=req.body;
-  if(!/^[0-9a-f-]{36}$/i.test(req.params.id) || !['user','admin'].includes(role) || typeof ativo!=='boolean' || !validPermissions(permissions) || (cr!==null && (typeof cr!=='string' || !/^\d{1,30}$/.test(cr)))) return fail(res,400,'Perfil, CR ou permissões inválidos.');
-  if(permissions.rondas?.includes('view') && !cr) return fail(res,400,'Informe o CR autorizado para Rondas.');
+  const {role,ativo,permissions}=req.body;
+  const raw = req.body.crs ?? (req.body.cr === null ? [] : [req.body.cr]);
+  if (!Array.isArray(raw) || !raw.every(code => typeof code === 'string' && /^\d{1,30}$/.test(code.trim()))) {
+    return fail(res,400,'Informe códigos de CR numéricos com até 30 dígitos cada.');
+  }
+  const crs = [...new Set(raw.map(code => code.trim()))];
+  if(!/^[0-9a-f-]{36}$/i.test(req.params.id)) return fail(res,400,'Conta inválida.');
+  if(!['user','admin'].includes(role) || typeof ativo!=='boolean') return fail(res,400,'Confira o perfil e a situação da conta.');
+  if(!validPermissions(permissions)) return fail(res,400,'Para liberar funcionalidades, marque também o acesso à aplicação.');
+  if(permissions.rondas?.includes('view') && !crs.length) return fail(res,400,'Informe pelo menos um CR autorizado para Rondas.');
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
@@ -75,7 +82,7 @@ router.patch('/admin/users/:id',adminOnly,async(req,res)=>{
     const existing=await client.query('SELECT * FROM platform_users WHERE id=$1 FOR UPDATE',[req.params.id]);
     if(!existing.rowCount){await client.query('ROLLBACK');return fail(res,404,'Usuário não encontrado.');}
     if(req.params.id===req.user.id && (!ativo || role!=='admin')){await client.query('ROLLBACK');return fail(res,400,'Você não pode remover seu próprio acesso administrativo.');}
-    const result=await client.query('UPDATE platform_users SET role=$1,ativo=$2,cr=$3,permissions=$4 WHERE id=$5 RETURNING *',[role,ativo,cr,JSON.stringify(permissions),req.params.id]);
+    const result=await client.query('UPDATE platform_users SET role=$1,ativo=$2,cr=$3,crs=$6,permissions=$4 WHERE id=$5 RETURNING *',[role,ativo,crs[0] ?? null,JSON.stringify(permissions),req.params.id,crs]);
     await client.query(`INSERT INTO platform_audit(actor_id,action,target_id,details) VALUES($1,'user.access.updated',$2,$3)`,[req.user.id,req.params.id,JSON.stringify({before:safeUser(existing.rows[0]),after:safeUser(result.rows[0])})]);
     if(!ativo) await client.query('DELETE FROM platform_sessions WHERE user_id=$1',[req.params.id]);
     await client.query('COMMIT');res.json(safeUser(result.rows[0]));

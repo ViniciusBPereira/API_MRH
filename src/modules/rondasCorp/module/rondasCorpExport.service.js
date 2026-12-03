@@ -10,7 +10,7 @@ import * as repo from "./rondasCorpExport.repository.js";
  * 🧭 FILTRO OPCIONAL POR ROTEIRO
  */
 export async function listarRondas({
-  cr,
+  crs,
   dataInicio,
   dataFim,
   horaInicio,
@@ -19,12 +19,12 @@ export async function listarRondas({
   limit = 50,
   offset = 0,
 }) {
-  if (!cr) {
+  if (!crs?.length) {
     throw new Error("CR do perfil não informado");
   }
 
   return repo.listarRondas({
-    cr,
+    crs,
     dataInicio: dataInicio || null,
     dataFim: dataFim || null,
     horaInicio: horaInicio || null,
@@ -90,19 +90,19 @@ function formatDateHoraHeader(data, hora) {
  * - remark
  */
 export async function gerarCsvRondas({
-  cr,
+  crs,
   dataInicio,
   dataFim,
   horaInicio,
   horaFim,
   roteiro,
 }) {
-  if (!cr) {
+  if (!crs?.length) {
     throw new Error("CR do perfil não informado");
   }
 
   const dados = await repo.listarRondasParaCsv(
-    cr,
+    crs,
     dataInicio || null,
     dataFim || null,
     horaInicio || null,
@@ -116,6 +116,7 @@ export async function gerarCsvRondas({
    * =====================================================
    */
   const headers = [
+    "CR",
     "Nome do Departamento",
     "Nome do Roteiro",
     "Nome do Cliente",

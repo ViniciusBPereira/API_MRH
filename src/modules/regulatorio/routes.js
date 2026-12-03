@@ -1,3 +1,4 @@
+import {identificarBaixas,aplicarBaixas} from './baixas.js';
 import {Router} from 'express';
 import {anexos} from './anexos.js';
 import nodemailer from 'nodemailer';
@@ -39,6 +40,7 @@ regulatorios.post('/sincronizar',manage,async(req,res)=>{
   try{rows=await buscarAuditorias();}catch{
     await db.query('ROLLBACK');return res.status(503).json({mensagem:'Falha na consulta ao GPSVISTA. Confira a VPN, as variáveis CORP_DB_* e a permissão de leitura em dw_vista. As tratativas existentes estão disponíveis.'});
   }
+  const {baixas,semVinculo}=identificarBaixas(rows);
   const auditorias=new Map(rows.map(({auditoria,numero,contrato,origem})=>[auditoria,{auditoria,numero,contrato,origem}]));
   await db.query('DELETE FROM reg_auditoria');
   await db.query(`INSERT INTO reg_auditoria SELECT * FROM jsonb_to_recordset($1::jsonb)
@@ -49,9 +51,10 @@ regulatorios.post('/sincronizar',manage,async(req,res)=>{
     SELECT auditoria,pergunta_id,numero,pergunta,contrato,origem FROM jsonb_to_recordset($1::jsonb)
     AS x(auditoria uuid,pergunta_id uuid,numero integer,pergunta text,contrato text,origem jsonb)
     ON CONFLICT(auditoria,pergunta_id) DO UPDATE SET pergunta=excluded.pergunta,contrato=excluded.contrato,
-    numero=excluded.numero,origem=excluded.origem,presente=true`,[JSON.stringify(rows)]);
+    numero=excluded.numero,origem=excluded.origem,presente=true`,[JSON.stringify(rows.map(({filhas,...nc})=>nc))]);
+  const tratadas=await aplicarBaixas(db,baixas,req.user.id);
   await db.query('INSERT INTO reg_nc_sync VALUES(1,now()) ON CONFLICT(id) DO UPDATE SET ultima=excluded.ultima');
-  await db.query('COMMIT');res.json({total:rows.length});
+  await db.query('COMMIT');res.json({total:rows.length,tratadas,semVinculo});
  }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
 });
 

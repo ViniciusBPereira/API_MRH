@@ -16,7 +16,7 @@ import pool from "../../../config/db.js";
  * ⚠️ NÃO CONVERTER TIMEZONE
  */
 export async function listarRondas({
-  cr,
+  crs,
   dataInicio,
   dataFim,
   horaInicio,
@@ -25,9 +25,9 @@ export async function listarRondas({
   limit = 50,
   offset = 0,
 }) {
-  const params = [cr];
+  const params = [crs];
   const where = [
-    "cr = $1",
+    "cr::text = ANY($1::text[])",
     "nome_roteiro NOT ILIKE '%visita%'",
     "nome_guarda NOT ILIKE 'sistema'", // 👈 NOVO FILTRO
   ];
@@ -67,6 +67,7 @@ export async function listarRondas({
   const result = await pool.query(
     `
     SELECT
+      cr,
       tarefa_numero,
       nome_departamento,
       nome_roteiro,
@@ -94,16 +95,16 @@ export async function listarRondas({
  *   - nome_guarda = "Sistema"
  */
 export async function listarRondasParaCsv(
-  cr,
+  crs,
   dataInicio,
   dataFim,
   horaInicio,
   horaFim,
   roteiro,
 ) {
-  const params = [cr];
+  const params = [crs];
   const where = [
-    "cr = $1",
+    "cr::text = ANY($1::text[])",
     "nome_roteiro NOT ILIKE '%visita%'",
     "nome_guarda NOT ILIKE 'sistema'", // 👈 NOVO FILTRO
   ];
@@ -131,6 +132,7 @@ export async function listarRondasParaCsv(
   const result = await pool.query(
     `
     SELECT
+      cr AS "CR",
       nome_departamento AS "Nome do Departamento",
       nome_roteiro      AS "Nome do Roteiro",
       nome_cliente      AS "Nome do Cliente",

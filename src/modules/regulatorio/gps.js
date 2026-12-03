@@ -16,13 +16,21 @@ export async function buscarAuditorias(){
       SELECT ft.*,row_number() OVER(PARTITION BY ft.estruturaidcr ORDER BY ft.terminoreal DESC NULLS LAST,ft.numero DESC,ft.id DESC) AS posicao
       FROM dw_vista.ft_tarefa ft WHERE ft.checklistid=$1 AND ft.status='FINALIZADA'
     )
-    SELECT ft.id AS auditoria,ft.numero,r.perguntaid AS pergunta_id,r.perguntadescricao AS pergunta,
+    , filhas AS (
+      SELECT f.tarefapai::text AS pai,
+        jsonb_agg(jsonb_build_object('numero',f.numero,'nome',f.nome,
+          'status',f.status,'termino',f.terminoreal) ORDER BY f.numero) AS tarefas
+      FROM dw_vista.ft_tarefa f WHERE f.checklistid=$2 AND f.tarefapai IS NOT NULL
+      GROUP BY f.tarefapai::text
+    )
+    SELECT filhas.tarefas AS filhas, ft.id AS auditoria,ft.numero,r.perguntaid AS pergunta_id,r.perguntadescricao AS pergunta,
       cr.descricao AS contrato,jsonb_build_object('cr_id',cr.id_cr,'mais_recente',ft.posicao=1,'resposta',r.conteudo,'auditoria',ft.nome,'execucao',ft.terminoreal,
       'executado_por',ft.executadopor,'diretor',cr.diretorregional,'regional',cr.gerenteregional,
       'gerente',cr.gerente,'supervisor',cr.supervisor) AS origem
     FROM finalizadas ft LEFT JOIN ultima r ON ft.id=r.tarefaid AND lower(btrim(r.conteudo)) IN ('não','nao')
+    LEFT JOIN filhas ON filhas.pai=ft.numero::text
     JOIN dw_vista.dm_cr cr ON cr.id_cr=ft.estruturaidcr
-    WHERE ft.checklistid=$1 AND ft.status='FINALIZADA'`,[AUDITORIA]);
+    WHERE ft.checklistid=$1 AND ft.status='FINALIZADA'`,[AUDITORIA,LEGADO]);
   return result.rows;
 }
 

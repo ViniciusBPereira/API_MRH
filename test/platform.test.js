@@ -72,6 +72,29 @@ test('Rondas requires a CR even for admins, and rejects grants without one',asyn
   assert.equal((await request('/rondas',{token:adminToken})).status,403);
   assert.equal((await request(`/admin/users/${userId}`,{token:adminToken,method:'PATCH',body:{role:'user',ativo:true,cr:null,permissions:{rondas:['view']}}})).status,400);
 });
+test('Rondas applies the same CR grants to the list and CSV and revokes immediately', async () => {
+  const grant = crs => request(`/admin/users/${userId}`, {
+    token: adminToken, method: 'PATCH',
+    body: {role:'user', ativo:true, crs, permissions:{rondas:['view','export']}}
+  });
+  await db.exec(`INSERT INTO corp_rondas(tarefa_numero,cr,nome_roteiro,nome_guarda) VALUES
+    (101,'00101','Ronda A','Guarda A'), (102,'00102','Ronda B','Guarda B'),
+    (103,'00103','Ronda C','Guarda C')`);
+  assert.equal((await grant(['00101','todos'])).status,400);
+  const saved = await grant(['00101','00102','00102']);
+  assert.equal(saved.status,200);
+  assert.deepEqual(saved.data.crs,['00101','00102']);
+  const list = await request('/rondas?cr=00103',{token:readerToken});
+  assert.equal(list.status,200);
+  assert.deepEqual(list.data.map(row => row.cr).sort(),['00101','00102']);
+  const csv = await request('/rondas/export/csv',{token:readerToken});
+  assert.equal(csv.status,200);
+  assert.match(csv.data,/00101/);
+  assert.match(csv.data,/00102/);
+  assert.doesNotMatch(csv.data,/00103/);
+  assert.equal((await grant(['00102'])).status,200);
+  assert.deepEqual((await request('/rondas',{token:readerToken})).data.map(row=>row.cr),['00102']);
+});
 test('read-only Radar rejects mutations before accessing legacy tables',async()=>{
   await request(`/admin/users/${userId}`,{token:adminToken,method:'PATCH',body:{role:'user',ativo:true,cr:null,permissions:{radar360:['view']}}});
   for(const path of ['/contracts','/visits','/tracking','/actions','/punctual-actions']){

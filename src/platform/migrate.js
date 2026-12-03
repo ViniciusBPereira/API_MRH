@@ -11,6 +11,7 @@ const migrations = [
   '008-evidencias-nc',
   '009-auditorias-pf',
   '010-acessos-legados',
+  '011-rondas-multiplos-crs',
 ];
 
 export async function migrate(pool) {

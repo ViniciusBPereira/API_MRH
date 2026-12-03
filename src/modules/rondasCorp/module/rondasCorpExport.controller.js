@@ -57,8 +57,8 @@ export async function listar(req, res) {
     } = req.query;
 
     // 🔐 CR vem do token
-    const cr = req.user?.cr;
-    if (!cr) {
+    const crs = req.user.crs ?? (req.user.cr ? [req.user.cr] : []);
+    if (!crs?.length) {
       return res.status(403).json({
         error: "CR do perfil não encontrado",
       });
@@ -82,7 +82,7 @@ export async function listar(req, res) {
     dataFim = ajustarViradaDeDia(dataInicio, dataFim, horaInicio, horaFim);
 
     const dados = await service.listarRondas({
-      cr,
+      crs,
       limit,
       offset,
       dataInicio,
@@ -117,8 +117,8 @@ export async function exportarCsv(req, res) {
   try {
     let { dataInicio, dataFim, horaInicio, horaFim, roteiro } = req.query;
 
-    const cr = req.user?.cr;
-    if (!cr) {
+    const crs = req.user.crs ?? (req.user.cr ? [req.user.cr] : []);
+    if (!crs?.length) {
       return res.status(403).json({
         error: "CR do perfil não encontrado",
       });
@@ -134,7 +134,7 @@ export async function exportarCsv(req, res) {
     dataFim = ajustarViradaDeDia(dataInicio, dataFim, horaInicio, horaFim);
 
     const csv = await service.gerarCsvRondas({
-      cr,
+      crs,
       dataInicio,
       dataFim,
       horaInicio,
