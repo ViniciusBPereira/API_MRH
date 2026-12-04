@@ -171,3 +171,16 @@ test('worker preserves the GPS wall clock through read and upsert', async t=>{
     if(from===undefined) delete process.env.RONDAS_SYNC_FROM; else process.env.RONDAS_SYNC_FROM=from;
   }
 });
+
+test('Regulatório prepara WhatsApp uma vez por pedido e impede cobrança de NC tratada',async()=>{
+  const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
+  const nc=randomUUID();
+  await db.query("INSERT INTO reg_nc(id,auditoria,pergunta_id,numero,pergunta,origem) VALUES($1,$2,$3,42,'Questão','{}')",[nc,randomUUID(),randomUUID()]);
+  const body={pedido:randomUUID(),destino:'5511999990000',mensagem:'Atualizar NC #42?'};
+  const post=()=>request('/regulatorio/'+nc+'/cobrar-whatsapp',{token,method:'POST',body});
+  assert.equal((await post()).data.url,'https://wa.me/5511999990000?text=Atualizar%20NC%20%2342%3F');
+  assert.equal((await post()).status,200);
+  assert.equal((await db.query('SELECT count(*) AS n FROM reg_nc_evento WHERE nc=$1',[nc])).rows[0].n,1);
+  await db.query("UPDATE reg_nc SET estado='Tratada' WHERE id=$1",[nc]);
+  assert.equal((await post()).status,409);
+});

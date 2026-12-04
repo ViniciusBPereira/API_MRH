@@ -12,6 +12,13 @@ export async function buscarAuditorias(){
       WHERE r.checklistid=$1 AND r.tipo=1 AND r.perguntaid IS NOT NULL
       ORDER BY r.tarefaid,r.perguntaid,r.ultimaresposta DESC NULLS LAST,r.data DESC NULLS LAST,r.id DESC
     )
+    , colaboradores AS (
+      SELECT tarefaid, string_agg(DISTINCT btrim(conteudo), ' / ' ORDER BY btrim(conteudo)) AS nome
+      FROM ultima
+      WHERE lower(perguntadescricao) ~ 'informe[[:space:]]+o[[:space:]()]*a[[:space:]()]*respons[aá]vel[[:space:]]+pelo[[:space:]]+aten?dimento'
+        AND nullif(btrim(conteudo),'') IS NOT NULL
+      GROUP BY tarefaid
+    )
     , finalizadas AS (
       SELECT ft.*,row_number() OVER(PARTITION BY ft.estruturaidcr ORDER BY ft.terminoreal DESC NULLS LAST,ft.numero DESC,ft.id DESC) AS posicao
       FROM dw_vista.ft_tarefa ft WHERE ft.checklistid=$1 AND ft.status='FINALIZADA'
@@ -25,9 +32,10 @@ export async function buscarAuditorias(){
     )
     SELECT filhas.tarefas AS filhas, ft.id AS auditoria,ft.numero,r.perguntaid AS pergunta_id,r.perguntadescricao AS pergunta,
       cr.descricao AS contrato,jsonb_build_object('cr_id',cr.id_cr,'mais_recente',ft.posicao=1,'resposta',r.conteudo,'auditoria',ft.nome,'execucao',ft.terminoreal,
-      'executado_por',ft.executadopor,'diretor',cr.diretorregional,'regional',cr.gerenteregional,
+      'colaborador',colaboradores.nome,'executado_por',ft.executadopor,'diretor',cr.diretorregional,'regional',cr.gerenteregional,
       'gerente',cr.gerente,'supervisor',cr.supervisor) AS origem
     FROM finalizadas ft LEFT JOIN ultima r ON ft.id=r.tarefaid AND lower(btrim(r.conteudo)) IN ('não','nao')
+    LEFT JOIN colaboradores ON colaboradores.tarefaid=ft.id
     LEFT JOIN filhas ON filhas.pai=ft.numero::text
     JOIN dw_vista.dm_cr cr ON cr.id_cr=ft.estruturaidcr
     WHERE ft.checklistid=$1 AND ft.status='FINALIZADA'`,[AUDITORIA,LEGADO]);

@@ -70,7 +70,10 @@ test('consulta do DW associa filhas pelo número da auditoria e pelo checklist c
     for(const [numero,checklist,origem] of [[50,filha,42],[51,filha,43],[52,randomUUID(),42]]){
       await dw.query("INSERT INTO dw_vista.ft_tarefa VALUES($1,$2,'1','NC - LOGO GRABER','FINALIZADA',now(),null,$3,$4)",[randomUUID(),numero,checklist,origem]);
     }
+    await dw.query("INSERT INTO dw_vista.ft_checklist_resposta_full VALUES(2,$1,$2,$3,'Vigilante de teste RE123',$4,1,now(),now())",
+      [auditoria,randomUUID(),'"INFORME O(A) RESPONSÁVEL PELO ATEDIMENTO:"',pai]);
     const rows=await buscarAuditorias();
+    assert.equal(rows[0].origem.colaborador,'Vigilante de teste RE123');
     assert.equal(rows.length,1);
     assert.deepEqual(identificarBaixas(rows).baixas[0].tarefas,[50]);
   }finally{await dw.close();}

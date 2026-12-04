@@ -111,3 +111,24 @@ regulatorios.post('/:id/cobrar',permit('regulatorio','cobrar'),async(req,res)=>{
  await pool.query('UPDATE reg_nc_evento SET detalhe=$1 WHERE id=$2',[JSON.stringify(evento),pedido]);
  res.status(evento.resultado==='Envio sem confirmação'?502:200).json({mensagem:evento.resultado});
 });
+
+regulatorios.post('/:id/cobrar-whatsapp',permit('regulatorio','cobrar'),async(req,res)=>{
+  const {pedido,destino,mensagem}=req.body;
+  if(!uuid.test(pedido)||typeof destino!=='string'||!/^\d{10,15}$/.test(destino)||
+     typeof mensagem!=='string'||!mensagem.trim()||mensagem.length>3000){
+    return res.status(400).json({mensagem:'Confira o telefone com código do país e a mensagem de até 3.000 caracteres.'});
+  }
+  const detalhe={destino,mensagem:mensagem.trim(),resultado:'Mensagem preparada no painel'};
+  const args=[pedido,req.params.id,req.user.id,JSON.stringify(detalhe)];
+  const salvo=await pool.query(`INSERT INTO reg_nc_evento(id,nc,autor,tipo,detalhe)
+    SELECT $1,id,$3,'Cobrança WhatsApp',$4 FROM reg_nc
+    WHERE id=$2 AND presente AND estado<>'Tratada'
+    ON CONFLICT(id) DO NOTHING RETURNING id`,args);
+  if(!salvo.rowCount){
+    const anterior=await pool.query(`SELECT 1 FROM reg_nc_evento e JOIN reg_nc n ON n.id=e.nc
+      WHERE e.id=$1 AND e.nc=$2 AND e.autor=$3 AND e.tipo='Cobrança WhatsApp'
+        AND e.detalhe=$4::jsonb AND n.presente AND n.estado<>'Tratada'`,args);
+    if(!anterior.rowCount)return res.status(409).json({mensagem:'A cobrança requer uma NC aberta e um pedido válido.'});
+  }
+  res.json({url:`https://wa.me/${destino}?text=${encodeURIComponent(detalhe.mensagem)}`});
+});
