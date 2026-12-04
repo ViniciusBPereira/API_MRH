@@ -1,5 +1,6 @@
 import {identificarBaixas,aplicarBaixas} from './baixas.js';
 import {Router} from 'express';
+import {carteiras} from './carteiras.js';
 import {anexos} from './anexos.js';
 import nodemailer from 'nodemailer';
 import pool from '../../config/db.js';
@@ -10,6 +11,7 @@ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const manage=permit('regulatorio','tratar');
 export const regulatorios=Router();
 regulatorios.use(permit('regulatorio'));
+carteiras(regulatorios);
 regulatorios.param('id',(req,res,next,id)=>uuid.test(id)?next():res.sendStatus(400));
 anexos(regulatorios);
 

@@ -184,3 +184,22 @@ test('Regulatório prepara WhatsApp uma vez por pedido e impede cobrança de NC 
   await db.query("UPDATE reg_nc SET estado='Tratada' WHERE id=$1",[nc]);
   assert.equal((await post()).status,409);
 });
+
+test('Carteira prepara links para vários contatos e rejeita NC de outra carteira',async()=>{
+  const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
+  const carteira=['Diretoria','Regional','Gerente'];
+  const telefones=['5511999990000','5511999990001'];
+  const id=randomUUID(),outro=randomUUID();
+  for(const [nc,gerente] of [[id,'Gerente'],[outro,'Outro']]){
+    await db.query(`INSERT INTO reg_nc(id,auditoria,pergunta_id,numero,pergunta,origem)
+      VALUES($1,$2,$3,42,'Questão',$4)`,[nc,randomUUID(),randomUUID(),JSON.stringify({diretor:'Diretoria',regional:'Regional',gerente})]);
+  }
+  assert.equal((await request('/regulatorio/carteiras',{token,method:'PUT',body:{carteira,telefones}})).status,200);
+  const preparar=ids=>request('/regulatorio/carteiras/cobrancas',{token,method:'POST',body:{nivel:'gerente',carteira,ids}});
+  assert.equal((await preparar([id,outro])).status,409);
+  const resultado=await preparar([id]);
+  assert.equal(resultado.status,200);
+  assert.deepEqual(resultado.data.links.map(link=>link.telefone),telefones);
+  assert.ok(resultado.data.links.every(link=>decodeURIComponent(link.url).includes('PF #42')));
+  assert.equal((await db.query('SELECT count(*) AS n FROM reg_nc_evento WHERE nc=$1',[id])).rows[0].n,1);
+});
