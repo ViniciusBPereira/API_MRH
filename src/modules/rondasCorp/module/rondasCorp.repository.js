@@ -11,7 +11,10 @@ import corpPool from "../../../config/corpDb.js"; // banco CORPORATIVO (VPN)
  * Busca TODAS as rondas dos CRs informados
  * ⚠️ SEM filtro incremental
  */
-export async function buscarRondasCorp() {
+export async function buscarRondasCorp({
+  crs=(process.env.RONDAS_CRS || '').split(',').map(v=>v.trim()).filter(Boolean),
+  desde=process.env.RONDAS_SYNC_FROM || '2026-10-16 00:00:00',
+}={}) {
   const query = `
     SELECT
       tarefa.numero AS tarefa_numero,
@@ -35,9 +38,8 @@ export async function buscarRondasCorp() {
     ORDER BY tarefa.numero
   `;
 
-  const crs=(process.env.RONDAS_CRS || '').split(',').map(v=>v.trim()).filter(Boolean);
   if(!crs.length) throw new Error('Configure RONDAS_CRS antes de iniciar o worker.');
-  const result = await corpPool.query(query,[crs,process.env.RONDAS_SYNC_FROM || '2026-10-16 00:00:00']);
+  const result = await corpPool.query(query,[crs,desde]);
   return result.rows;
 }
 
@@ -51,7 +53,7 @@ export async function buscarRondasCorp() {
  * Insere / Atualiza rondas em lote
  * (substitui exists + insert + update)
  */
-export async function upsertRondasBatch(rondas) {
+export async function upsertRondasBatch(rondas, db=pool) {
 
   if (!rondas || rondas.length === 0) return;
 
@@ -92,7 +94,7 @@ export async function upsertRondasBatch(rondas) {
       synced_at = now()
     `;
 
-    await pool.query(query, values);
+    await db.query(query, values);
 
   }
 

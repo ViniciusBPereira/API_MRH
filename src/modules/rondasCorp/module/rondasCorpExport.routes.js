@@ -4,6 +4,7 @@ import {
   listar,
   exportarCsv,
   ultimaSincronizacao,
+  atualizarDaGps,
 } from "./rondasCorpExport.controller.js";
 
 const router = Router();
@@ -20,6 +21,7 @@ const router = Router();
    - roteiro (string | contém / LIKE)
 ===================================================== */
 router.get("/", listar);
+router.post("/sincronizar", atualizarDaGps);
 
 /* =====================================================
    ⏱️ RONDAS CORP — ÚLTIMA SINCRONIZAÇÃO

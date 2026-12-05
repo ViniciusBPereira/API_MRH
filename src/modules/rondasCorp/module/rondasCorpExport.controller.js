@@ -1,4 +1,42 @@
 import * as service from "./rondasCorpExport.service.js";
+import { sincronizarRondasCorp } from "./rondasCorp.service.js";
+import pool from "../../../config/db.js";
+
+export async function atualizarDaGps(req, res) {
+  const crs = [...new Set(req.user.crs ?? (req.user.cr ? [req.user.cr] : []))];
+  if (!crs.length) {
+    return res.status(403).json({ mensagem: "Sua conta precisa de um CR autorizado para atualizar as rondas." });
+  }
+
+  let client;
+  let releaseError;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const { rows: [trava] } = await client.query("SELECT pg_try_advisory_xact_lock(701903) AS ok");
+    if (!trava.ok) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ mensagem: "Já existe uma atualização em andamento. Aguarde um momento e tente novamente." });
+    }
+
+    const desde = process.env.RONDAS_SYNC_FROM || "2026-12-01 00:00:00";
+    const total = await sincronizarRondasCorp({ crs, desde, db: client });
+    await client.query("COMMIT");
+    return res.json({ total });
+  } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        releaseError = rollbackError;
+      }
+    }
+    console.error("[Rondas sync] Falha na atualização pelo painel:", error.code || error.message);
+    return res.status(503).json({ mensagem: "Não foi possível atualizar as rondas pela GPS. Tente novamente em instantes." });
+  } finally {
+    client?.release(releaseError);
+  }
+}
 
 /**
  * =====================================================
