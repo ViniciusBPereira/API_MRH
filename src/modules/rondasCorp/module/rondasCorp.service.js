@@ -5,7 +5,7 @@ import * as repo from "./rondasCorp.repository.js";
  * Executado via cron
  * ⚠️ SEM controle incremental
  */
-export async function sincronizarRondasCorp() {
+export async function sincronizarRondasCorp({crs,desde,db}={}) {
   console.log("[SERVICE][RONDAS] Iniciando sincronização completa...");
 
   try {
@@ -16,7 +16,7 @@ export async function sincronizarRondasCorp() {
     console.log("[SERVICE][RONDAS] Buscando dados no banco corporativo...");
 
     const queryStart = Date.now();
-    const rondas = await repo.buscarRondasCorp();
+    const rondas = await repo.buscarRondasCorp({crs,desde});
     const queryTime = ((Date.now() - queryStart) / 1000).toFixed(2);
 
     console.log(
@@ -28,13 +28,14 @@ export async function sincronizarRondasCorp() {
      */
     const upsertStart = Date.now();
 
-    await repo.upsertRondasBatch(rondas);
+    await repo.upsertRondasBatch(rondas,db);
 
     const upsertTime = ((Date.now() - upsertStart) / 1000).toFixed(2);
 
     console.log(
       `[SERVICE][RONDAS] Sincronização concluída | ${rondas.length} registros processados em ${upsertTime}s`
     );
+    return rondas.length;
 
   } catch (error) {
     console.error("[SERVICE][RONDAS] ERRO NA SINCRONIZAÇÃO");
