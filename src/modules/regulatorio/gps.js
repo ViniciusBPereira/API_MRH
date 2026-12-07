@@ -14,11 +14,14 @@ export async function buscarAuditorias(){
       ORDER BY r.tarefaid,r.perguntaid,r.ultimaresposta DESC NULLS LAST,r.data DESC NULLS LAST,r.id DESC
     )
     , colaboradores AS (
-      SELECT tarefaid, string_agg(DISTINCT btrim(conteudo), ' / ' ORDER BY btrim(conteudo)) AS nome
-      FROM ultima
-      WHERE lower(perguntadescricao) ~ 'informe[[:space:]]+o[[:space:]()]*a[[:space:]()]*respons[aá]vel[[:space:]]+pelo[[:space:]]+aten?dimento'
-        AND nullif(btrim(conteudo),'') IS NOT NULL
-      GROUP BY tarefaid
+      SELECT DISTINCT ON (r.tarefaid) r.tarefaid,btrim(r.conteudo) AS nome
+      FROM dw_vista.ft_checklist_resposta_full r
+      WHERE r.checklistid=$1
+        AND regexp_replace(translate(lower(r.perguntadescricao),
+          'áàâãäéèêëíìîïóòôõöúùûüç','aaaaaeeeeiiiiooooouuuuc'),'[^a-z0-9]','','g')
+          ~ '^informe(o?a?)?responsavelpeloaten?dimento'
+        AND r.conteudo ~ '[^[:space:]]' AND r.conteudo !~* '(https?://|data:image/)'
+      ORDER BY r.tarefaid,r.ultimaresposta DESC NULLS LAST,r.data DESC NULLS LAST,r.id DESC
     )
     , finalizadas AS (
       SELECT ft.*,row_number() OVER(PARTITION BY ft.estruturaidcr ORDER BY ft.terminoreal DESC NULLS LAST,ft.numero DESC,ft.id DESC) AS posicao

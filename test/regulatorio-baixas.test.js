@@ -70,10 +70,13 @@ test('consulta do DW associa filhas pelo número da auditoria e pelo checklist c
     for(const [numero,checklist,origem] of [[50,filha,42],[51,filha,43],[52,randomUUID(),42]]){
       await dw.query("INSERT INTO dw_vista.ft_tarefa VALUES($1,$2,'1','NC - LOGO GRABER','Realizada',now(),null,$3,$4)",[randomUUID(),numero,checklist,origem]);
     }
-    await dw.query("INSERT INTO dw_vista.ft_checklist_resposta_full VALUES(2,$1,$2,$3,'Vigilante de teste RE123',$4,1,now(),now())",
-      [auditoria,randomUUID(),'"INFORME O(A) RESPONSÁVEL PELO ATEDIMENTO:"',pai]);
+    await dw.query(`INSERT INTO dw_vista.ft_checklist_resposta_full VALUES
+      (2,$1,NULL,$2,'Vigilante anterior',$3,1,now()-interval '1 day',now()),
+      (3,$1,NULL,$2,'vigilante Jucimarques Barbosa re089005',$3,1,now(),now()),
+      (4,$1,NULL,$2,'https://exemplo.test/foto.jpg',$3,2,now()+interval '1 day',now())`,
+      [auditoria,'"INFORME O(A) RESPONSÁVEL PELO ATEDIMENTO:"',pai]);
     const rows=await buscarAuditorias();
-    assert.equal(rows[0].origem.colaborador,'Vigilante de teste RE123');
+    assert.equal(rows[0].origem.colaborador,'vigilante Jucimarques Barbosa re089005');
     assert.equal(rows.length,1);
     assert.deepEqual(rows[0].filhas.map(tarefa=>tarefa.numero),[50]);
     assert.deepEqual(identificarBaixas(rows).baixas[0].tarefas,[50]);
