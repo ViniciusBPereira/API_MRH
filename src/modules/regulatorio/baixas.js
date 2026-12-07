@@ -12,6 +12,11 @@ function normalizar(texto){
     .replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
 }
 
+export function tarefaRealizada(tarefa){
+  return ['finalizada','realizada'].includes(normalizar(tarefa.status)) &&
+    Number.isFinite(Date.parse(tarefa.termino));
+}
+
 export function identificarBaixas(rows){
   const auditorias = new Map();
   for(const row of rows){
@@ -36,7 +41,7 @@ export function identificarBaixas(rows){
       // Uma auditoria com uma única NC e uma única filha admite vínculo pelo pai.
       if(!candidatas.length && !rotulos.has(nome) && perguntas.length===1 && filhas.length===1)
         candidatas=perguntas;
-      const finalizada = filha.status === 'FINALIZADA' && Boolean(filha.termino);
+      const finalizada = tarefaRealizada(filha);
       if(candidatas.length!==1){
         if(finalizada) semVinculo++;
         else abertaSemVinculo=true;

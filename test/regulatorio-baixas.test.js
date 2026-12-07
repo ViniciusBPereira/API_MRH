@@ -68,7 +68,7 @@ test('consulta do DW associa filhas pelo número da auditoria e pelo checklist c
     await dw.query("INSERT INTO dw_vista.ft_tarefa VALUES($1,42,'1','Auditoria','FINALIZADA',now(),null,$2,null)",[auditoria,pai]);
     await dw.query("INSERT INTO dw_vista.ft_checklist_resposta_full VALUES(1,$1,$2,'TEM LOGO DA GRABER?','Não',$3,1,now(),now())",[auditoria,randomUUID(),pai]);
     for(const [numero,checklist,origem] of [[50,filha,42],[51,filha,43],[52,randomUUID(),42]]){
-      await dw.query("INSERT INTO dw_vista.ft_tarefa VALUES($1,$2,'1','NC - LOGO GRABER','FINALIZADA',now(),null,$3,$4)",[randomUUID(),numero,checklist,origem]);
+      await dw.query("INSERT INTO dw_vista.ft_tarefa VALUES($1,$2,'1','NC - LOGO GRABER','Realizada',now(),null,$3,$4)",[randomUUID(),numero,checklist,origem]);
     }
     await dw.query("INSERT INTO dw_vista.ft_checklist_resposta_full VALUES(2,$1,$2,$3,'Vigilante de teste RE123',$4,1,now(),now())",
       [auditoria,randomUUID(),'"INFORME O(A) RESPONSÁVEL PELO ATEDIMENTO:"',pai]);

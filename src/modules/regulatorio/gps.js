@@ -1,4 +1,5 @@
 import corp from '../../config/corpDb.js';
+import {tarefaRealizada} from './baixas.js';
 
 const AUDITORIA='cd453789-0ae2-41c0-a0bb-0f369386be78';
 const LEGADO='893ec618-cf04-4840-a284-b8a61133dee4';
@@ -57,14 +58,15 @@ export async function buscarLegado(numero){
   const {rows}=await corp.query(`SELECT ft.numero,ft.nome,ft.status,ft.prazo,ft.terminoreal,
     coalesce(ft.terminoreal::date,CURRENT_DATE)-ft.prazo::date AS dias,
     CASE WHEN ft.prazo IS NULL THEN 'Sem prazo'
-      WHEN ft.prazo<CURRENT_DATE AND (ft.status<>'FINALIZADA' OR ft.terminoreal IS NULL) THEN 'Atrasada'
+      WHEN ft.prazo<CURRENT_DATE AND (upper(btrim(ft.status::text)) NOT IN ('FINALIZADA','REALIZADA') OR ft.terminoreal IS NULL) THEN 'Atrasada'
       WHEN ft.terminoreal<=ft.prazo THEN 'No prazo'
       WHEN ft.terminoreal>ft.prazo THEN 'Fora do prazo' ELSE 'Em aberto' END AS sla,
     coalesce((SELECT jsonb_agg(jsonb_build_object('pergunta',r.perguntadescricao,'resposta',r.conteudo,'tipo',r.tipo)
       ORDER BY r.perguntaordem,r.data) FROM dw_vista.ft_checklist_resposta_full r
       WHERE r.checklistid=$1 AND r.tarefaid=ft.id),'[]'::jsonb) AS checklist
     FROM dw_vista.ft_tarefa ft WHERE ft.checklistid=$1 AND ft.tarefapai=$2 ORDER BY ft.numero`,[LEGADO,numero]);
-  return rows.map(t=>({...t,checklist:t.checklist.map(r=>r.tipo===2?{...r,fotos:urlsFotos(r.resposta||'')}:r)}));
+  return rows.map(t=>({...t,realizada:tarefaRealizada({status:t.status,termino:t.terminoreal}),
+    checklist:t.checklist.map(r=>r.tipo===2?{...r,fotos:urlsFotos(r.resposta||'')}:r)}));
 }
 
 export async function buscarChecklist(auditoria){

@@ -13,6 +13,8 @@ const migrations = [
   '010-acessos-legados',
   '011-rondas-multiplos-crs',
   '012-reg-carteiras',
+  '013-reg-inspetores-whatsapp',
+  '014-reg-whatsapp-grupos',
 ];
 
 export async function migrate(pool) {

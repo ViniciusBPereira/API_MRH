@@ -15,6 +15,8 @@ export async function setupDatabase(){
   await db.exec(await readFile(new URL('../migrations/009-auditorias-pf.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../migrations/011-rondas-multiplos-crs.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../migrations/012-reg-carteiras.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/013-reg-inspetores-whatsapp.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/014-reg-whatsapp-grupos.sql',import.meta.url),'utf8'));
   const query=async(sql,params)=>{const result=await db.query(sql,params);return {...result,rowCount:result.affectedRows || result.rows.length};};
   pool.query=query;
   pool.connect=async()=>({query,release(){}});

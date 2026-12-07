@@ -1,6 +1,7 @@
 import {identificarBaixas,aplicarBaixas} from './baixas.js';
 import {Router} from 'express';
 import {carteiras} from './carteiras.js';
+import {enviarWhatsAppWeb,webAtivo,webPronto} from './whatsapp-web.js';
 import {anexos} from './anexos.js';
 import nodemailer from 'nodemailer';
 import pool from '../../config/db.js';
@@ -43,6 +44,9 @@ regulatorios.post('/sincronizar',manage,async(req,res)=>{
     await db.query('ROLLBACK');return res.status(503).json({mensagem:'Falha na consulta ao GPSVISTA. Confira a VPN, as variáveis CORP_DB_* e a permissão de leitura em dw_vista. As tratativas existentes estão disponíveis.'});
   }
   const {baixas,semVinculo}=identificarBaixas(rows);
+  const realizadas=new Map(baixas.map(item=>[`${item.auditoria}/${item.pergunta_id}`,{
+    termino:item.termino,tarefas:item.tarefas
+  }]));
   const auditorias=new Map(rows.map(({auditoria,numero,contrato,origem})=>[auditoria,{auditoria,numero,contrato,origem}]));
   await db.query('DELETE FROM reg_auditoria');
   await db.query(`INSERT INTO reg_auditoria SELECT * FROM jsonb_to_recordset($1::jsonb)
@@ -53,10 +57,12 @@ regulatorios.post('/sincronizar',manage,async(req,res)=>{
     SELECT auditoria,pergunta_id,numero,pergunta,contrato,origem FROM jsonb_to_recordset($1::jsonb)
     AS x(auditoria uuid,pergunta_id uuid,numero integer,pergunta text,contrato text,origem jsonb)
     ON CONFLICT(auditoria,pergunta_id) DO UPDATE SET pergunta=excluded.pergunta,contrato=excluded.contrato,
-    numero=excluded.numero,origem=excluded.origem,presente=true`,[JSON.stringify(rows.map(({filhas,...nc})=>nc))]);
+    numero=excluded.numero,origem=excluded.origem,presente=true`,[JSON.stringify(rows.map(({filhas,...nc})=>({
+      ...nc,origem:{...nc.origem,realizada_gps:realizadas.get(`${nc.auditoria}/${nc.pergunta_id}`)??null}
+    })))]);
   const tratadas=await aplicarBaixas(db,baixas,req.user.id);
   await db.query('INSERT INTO reg_nc_sync VALUES(1,now()) ON CONFLICT(id) DO UPDATE SET ultima=excluded.ultima');
-  await db.query('COMMIT');res.json({total:rows.length,tratadas,semVinculo});
+  await db.query('COMMIT');res.json({total:rows.length,tratadas,semVinculo,realizadas:realizadas.size});
  }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
 });
 
@@ -120,17 +126,32 @@ regulatorios.post('/:id/cobrar-whatsapp',permit('regulatorio','cobrar'),async(re
      typeof mensagem!=='string'||!mensagem.trim()||mensagem.length>3000){
     return res.status(400).json({mensagem:'Confira o telefone com código do país e a mensagem de até 3.000 caracteres.'});
   }
-  const detalhe={destino,mensagem:mensagem.trim(),resultado:'Mensagem preparada no painel'};
+  const direto=webAtivo();
+  if(direto&&!webPronto())return res.status(503).json({mensagem:'O WhatsApp da operação está desconectado.'});
+  const detalhe={destino,mensagem:mensagem.trim(),resultado:direto?'Aguardando confirmação':'Mensagem preparada no painel'};
   const args=[pedido,req.params.id,req.user.id,JSON.stringify(detalhe)];
   const salvo=await pool.query(`INSERT INTO reg_nc_evento(id,nc,autor,tipo,detalhe)
     SELECT $1,id,$3,'Cobrança WhatsApp',$4 FROM reg_nc
     WHERE id=$2 AND presente AND estado<>'Tratada'
     ON CONFLICT(id) DO NOTHING RETURNING id`,args);
   if(!salvo.rowCount){
+    if(direto){
+      const anterior=await pool.query(`SELECT detalhe->>'resultado' AS resultado FROM reg_nc_evento
+        WHERE id=$1 AND nc=$2 AND autor=$3 AND tipo='Cobrança WhatsApp'`,args.slice(0,3));
+      if(!anterior.rows.length)return res.sendStatus(409);
+      return res.json({resultado:anterior.rows[0].resultado});
+    }
     const anterior=await pool.query(`SELECT 1 FROM reg_nc_evento e JOIN reg_nc n ON n.id=e.nc
       WHERE e.id=$1 AND e.nc=$2 AND e.autor=$3 AND e.tipo='Cobrança WhatsApp'
         AND e.detalhe=$4::jsonb AND n.presente AND n.estado<>'Tratada'`,args);
     if(!anterior.rowCount)return res.status(409).json({mensagem:'A cobrança requer uma NC aberta e um pedido válido.'});
+  }
+  if(direto){
+    const entrega=await enviarWhatsAppWeb(destino,detalhe.mensagem);
+    await pool.query('UPDATE reg_nc_evento SET detalhe=$1 WHERE id=$2',[JSON.stringify({
+      ...detalhe,resultado:entrega.estado,mensagemId:entrega.mensagemId
+    }),pedido]);
+    return res.json({resultado:entrega.estado});
   }
   res.json({url:`https://wa.me/${destino}?text=${encodeURIComponent(detalhe.mensagem)}`});
 });

@@ -203,3 +203,62 @@ test('Carteira prepara links para vários contatos e rejeita NC de outra carteir
   assert.ok(resultado.data.links.every(link=>decodeURIComponent(link.url).includes('PF #42')));
   assert.equal((await db.query('SELECT count(*) AS n FROM reg_nc_evento WHERE nc=$1',[id])).rows[0].n,1);
 });
+
+test('Carteira salva inspetores e envia um modelo por número sem repetir o pedido',async t=>{
+  const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
+  const carteira=['Diretoria','Regional','Gerente','Supervisor'];
+  const inspetores=[{nome:'Inspetora A',telefone:'5511999990000'},{nome:'Inspetor B',telefone:'5511999990001'}];
+  const id=randomUUID();
+  await db.query(`INSERT INTO reg_nc(id,auditoria,pergunta_id,numero,pergunta,origem)
+    VALUES($1,$2,$3,43,'Questão',$4)`,[id,randomUUID(),randomUUID(),JSON.stringify({
+    diretor:'Diretoria',regional:'Regional',gerente:'Gerente',supervisor:'Supervisor'
+  })]);
+  const env={NC_WHATSAPP_TOKEN:'teste',NC_WHATSAPP_PHONE_ID:'123',NC_WHATSAPP_API_VERSION:'v25.0',NC_WHATSAPP_TEMPLATE:'cobranca_nc'};
+  const anterior=Object.fromEntries(Object.keys(env).map(chave=>[chave,process.env[chave]]));
+  t.after(()=>{
+    for(const [chave,valor] of Object.entries(anterior)){
+      if(valor===undefined)delete process.env[chave];
+      else process.env[chave]=valor;
+    }
+  });
+  Object.assign(process.env,env);
+  const fetchOriginal=globalThis.fetch;
+  const chamadas=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(!String(url).startsWith('https://graph.facebook.com/'))return fetchOriginal(url,options);
+    chamadas.push(JSON.parse(options.body));
+    return Response.json({messages:[{id:'wamid.teste'}]});
+  });
+  const salvo=await request('/regulatorio/carteiras/inspetores',{token,method:'PUT',body:{carteira,inspetores}});
+  assert.deepEqual(salvo.data,inspetores);
+  const pedido=randomUUID();
+  const enviar=()=>request('/regulatorio/carteiras/cobrancas',{token,method:'POST',body:{nivel:'supervisor',carteira,ids:[id],pedido}});
+  const resultado=await enviar();
+  assert.equal(resultado.status,200);
+  assert.equal(resultado.data.destinatarios.length,2);
+  assert.deepEqual((await enviar()).data,resultado.data);
+  const ultimo=await request('/regulatorio/carteiras/ultimo-envio?'+new URLSearchParams({carteira:JSON.stringify(carteira)}),{token});
+  assert.equal(ultimo.data.pedido,pedido);
+  assert.deepEqual(ultimo.data.destinatarios,resultado.data.destinatarios);
+  assert.deepEqual(chamadas.map(c=>c.to),inspetores.map(i=>i.telefone));
+  assert.deepEqual(chamadas[0].template.components[0].parameters.map(x=>x.text),['Supervisor','1','#43']);
+});
+
+test('WhatsApp Web exige sessão e só permite ao administrador iniciar o pareamento',async t=>{
+  const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
+  const anterior=process.env.NC_WHATSAPP_WEB;
+  t.after(()=>{
+    if(anterior===undefined)delete process.env.NC_WHATSAPP_WEB;
+    else process.env.NC_WHATSAPP_WEB=anterior;
+  });
+  process.env.NC_WHATSAPP_WEB='true';
+  const nc=randomUUID();
+  const status=await request('/regulatorio/whatsapp-web',{token});
+  assert.deepEqual(status.data,{ativo:true,estado:'desconectado'});
+  const direto=await request('/regulatorio/'+nc+'/cobrar-whatsapp',{token,method:'POST',body:{
+    pedido:randomUUID(),destino:'5511999990000',mensagem:'Teste'
+  }});
+  assert.equal(direto.status,503);
+  const leitor=await request('/regulatorio/whatsapp-web/conectar',{token:readerToken,method:'POST',body:{}});
+  assert.ok([401,403].includes(leitor.status));
+});
