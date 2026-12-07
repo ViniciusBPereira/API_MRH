@@ -59,7 +59,7 @@ test('consulta do DW associa filhas pelo número da auditoria e pelo checklist c
       CREATE SCHEMA dw_vista;
       CREATE TABLE dw_vista.dm_cr(id_cr text,descricao text,diretorregional text,gerenteregional text,gerente text,supervisor text);
       CREATE TABLE dw_vista.ft_tarefa(id uuid,numero int,estruturaidcr text,nome text,status text,
-        terminoreal timestamptz,executadopor text,checklistid uuid,tarefapai int);
+        terminoreal timestamptz,executadopor text,checklistid uuid,tarefapai int,prazo timestamptz);
       CREATE TABLE dw_vista.ft_checklist_resposta_full(id int,tarefaid uuid,perguntaid uuid,perguntadescricao text,
         conteudo text,checklistid uuid,tipo int,ultimaresposta timestamp,data timestamp);
       INSERT INTO dw_vista.dm_cr(id_cr,descricao) VALUES ('1','Contrato');
@@ -75,6 +75,7 @@ test('consulta do DW associa filhas pelo número da auditoria e pelo checklist c
     const rows=await buscarAuditorias();
     assert.equal(rows[0].origem.colaborador,'Vigilante de teste RE123');
     assert.equal(rows.length,1);
+    assert.deepEqual(rows[0].filhas.map(tarefa=>tarefa.numero),[50]);
     assert.deepEqual(identificarBaixas(rows).baixas[0].tarefas,[50]);
   }finally{await dw.close();}
 });

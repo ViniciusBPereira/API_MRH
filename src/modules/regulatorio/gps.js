@@ -27,7 +27,8 @@ export async function buscarAuditorias(){
     , filhas AS (
       SELECT f.tarefapai::text AS pai,
         jsonb_agg(jsonb_build_object('numero',f.numero,'nome',f.nome,
-          'status',f.status,'termino',f.terminoreal) ORDER BY f.numero) AS tarefas
+          'status',f.status,'termino',f.terminoreal,'prazo',f.prazo,'executado_por',f.executadopor)
+          ORDER BY f.terminoreal DESC NULLS LAST,f.numero DESC) AS tarefas
       FROM dw_vista.ft_tarefa f WHERE f.checklistid=$2 AND f.tarefapai IS NOT NULL
       GROUP BY f.tarefapai::text
     )
@@ -64,7 +65,7 @@ export async function buscarLegado(numero){
     coalesce((SELECT jsonb_agg(jsonb_build_object('pergunta',r.perguntadescricao,'resposta',r.conteudo,'tipo',r.tipo)
       ORDER BY r.perguntaordem,r.data) FROM dw_vista.ft_checklist_resposta_full r
       WHERE r.checklistid=$1 AND r.tarefaid=ft.id),'[]'::jsonb) AS checklist
-    FROM dw_vista.ft_tarefa ft WHERE ft.checklistid=$1 AND ft.tarefapai=$2 ORDER BY ft.numero`,[LEGADO,numero]);
+    FROM dw_vista.ft_tarefa ft WHERE ft.checklistid=$1 AND ft.tarefapai::text=$2::text ORDER BY ft.numero`,[LEGADO,numero]);
   return rows.map(t=>({...t,realizada:tarefaRealizada({status:t.status,termino:t.terminoreal}),
     checklist:t.checklist.map(r=>r.tipo===2?{...r,fotos:urlsFotos(r.resposta||'')}:r)}));
 }

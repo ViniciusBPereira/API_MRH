@@ -262,3 +262,29 @@ test('WhatsApp Web exige sessão e só permite ao administrador iniciar o paream
   const leitor=await request('/regulatorio/whatsapp-web/conectar',{token:readerToken,method:'POST',body:{}});
   assert.ok([401,403].includes(leitor.status));
 });
+
+test('sincronização guarda tarefa filha pelo pai e preserva o histórico quando a auditoria sai da origem',async t=>{
+  const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
+  const {default:corp}=await import('../src/config/corpDb.js');
+  const auditoria=randomUUID(),perguntaId=randomUUID();
+  const termino='2026-12-05T15:00:00.000Z';
+  let origem=[{
+    auditoria,numero:42,contrato:'CR de teste',pergunta_id:perguntaId,pergunta:'Usa uniforme?',
+    origem:{colaborador:'vigilante de teste',mais_recente:true},
+    filhas:[{numero:43,nome:'NC - Usa uniforme',status:'REALIZADA',termino}]
+  }];
+  t.mock.method(corp,'query',async()=>({rows:origem}));
+  const sincronizar=()=>request('/regulatorio/sincronizar',{token,method:'POST',body:{}});
+  assert.equal((await sincronizar()).status,200);
+  origem=[];
+  assert.equal((await sincronizar()).status,200);
+  const dados=(await request('/regulatorio',{token})).data;
+  const pai=dados.auditorias.find(item=>item.auditoria===auditoria);
+  const nc=dados.itens.find(item=>item.pergunta_id===perguntaId);
+  assert.equal(pai.origem.colaborador,'vigilante de teste');
+  assert.equal(pai.origem.fora_origem,true);
+  assert.equal(pai.origem.mais_recente,false);
+  assert.deepEqual(pai.origem.tarefas_nc.map(item=>[item.numero,item.realizada]),[[43,true]]);
+  assert.equal(nc.estado,'Tratada');
+  assert.equal(nc.presente,false);
+});

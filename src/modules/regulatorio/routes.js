@@ -1,4 +1,4 @@
-import {identificarBaixas,aplicarBaixas} from './baixas.js';
+import {identificarBaixas,aplicarBaixas,tarefaRealizada} from './baixas.js';
 import {Router} from 'express';
 import {carteiras} from './carteiras.js';
 import {enviarWhatsAppWeb,webAtivo,webPronto} from './whatsapp-web.js';
@@ -47,10 +47,20 @@ regulatorios.post('/sincronizar',manage,async(req,res)=>{
   const realizadas=new Map(baixas.map(item=>[`${item.auditoria}/${item.pergunta_id}`,{
     termino:item.termino,tarefas:item.tarefas
   }]));
-  const auditorias=new Map(rows.map(({auditoria,numero,contrato,origem})=>[auditoria,{auditoria,numero,contrato,origem}]));
-  await db.query('DELETE FROM reg_auditoria');
+  const auditorias=new Map();
+  for(const {auditoria,numero,contrato,origem,filhas} of rows){
+    if(auditorias.has(auditoria))continue;
+    auditorias.set(auditoria,{auditoria,numero,contrato,origem:{
+      ...origem,fora_origem:false,tarefas_nc:(filhas??[]).map(filha=>({...filha,realizada:tarefaRealizada(filha)}))
+    }});
+  }
   await db.query(`INSERT INTO reg_auditoria SELECT * FROM jsonb_to_recordset($1::jsonb)
-    AS a(auditoria uuid,numero integer,contrato text,origem jsonb)`,[JSON.stringify([...auditorias.values()])]);
+    AS a(auditoria uuid,numero integer,contrato text,origem jsonb)
+    ON CONFLICT(auditoria) DO UPDATE SET numero=excluded.numero,contrato=excluded.contrato,origem=excluded.origem`,
+    [JSON.stringify([...auditorias.values()])]);
+  await db.query(`UPDATE reg_auditoria
+    SET origem=origem||'{"fora_origem":true,"mais_recente":false}'::jsonb
+    WHERE NOT (auditoria=ANY($1::uuid[])) AND origem->>'fora_origem' IS DISTINCT FROM 'true'`,[[...auditorias.keys()]]);
   rows=rows.filter(r=>r.pergunta_id);
   await db.query('UPDATE reg_nc SET presente=false WHERE presente');
   await db.query(`INSERT INTO reg_nc(auditoria,pergunta_id,numero,pergunta,contrato,origem)
