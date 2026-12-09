@@ -1,5 +1,5 @@
 export const applications = [
-  {id:'regulatorio',name:'Regulatório',description:'Não conformidades de PF - Auditoria',permissions:['view','tratar','cobrar']},
+  {id:'regulatorio',name:'Regulatório',description:'Não conformidades de PF - Auditoria',permissions:['view','tratar','cobrar','gesp','gesp_aprovar','gesp_gerenciar']},
   { id: 'automacoes', name: 'Automatizações', description: 'Execução e acompanhamento de robôs', permissions: ['view','operate','manage','logs','monitor'] },
   { id: 'rondas', name: 'Rondas Inova', description: 'Hospital da Mulher', permissions: ['view', 'export'] },
   { id: 'radar360', name: 'BP(Radar 360)', description: 'Gestão e acompanhamento de contratos', permissions: ['view', 'contracts', 'visits', 'tracking', 'actions', 'punctual'] },

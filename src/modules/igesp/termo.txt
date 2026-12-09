@@ -1,0 +1,33 @@
+1. Natureza do sistema. O IGESP é um sistema híbrido: automações cruzam os dados do \
+Portal GPS com os do GESP (Polícia Federal) e apontam divergências, mas todo resultado depende de \
+validação humana antes de qualquer uso. As automações são ferramentas de apoio e podem conter falhas, \
+omissões ou refletir erros dos arquivos de origem.
+
+2. Responsabilidade do usuário. Ao assinar este termo, declaro que:
+
+- conferirei cada pendência antes de marcá-la como resolvida ou de levá-la ao GESP;
+- sou responsável pelos dados que valido, altero, incluo ou excluo neste sistema e pelas informações \
+que eu lançar no GESP ou enviar a qualquer órgão a partir delas;
+- comunicarei ao administrador qualquer resultado que pareça incorreto.
+
+3. Dupla checagem. Casos marcados como Resolvido ou Não se aplica só são fechados depois da \
+aprovação de um Gestor, que não pode ser a mesma pessoa que fez a validação. A aprovação do Gestor \
+não exclui a responsabilidade de quem validou.
+
+4. Limitação de responsabilidade. O sistema, seus desenvolvedores e administradores não se \
+responsabilizam por informações divergentes, incompletas ou incorretas que venham a ser enviadas, \
+lançadas ou mantidas no GESP ou em outros sistemas, cabendo ao usuário a conferência final.
+
+5. Dados pessoais (LGPD). O sistema trata dados pessoais de colaboradores, como nome e CPF. Comprometo-me \
+a usá-los apenas para a finalidade de conferência, a não copiá-los, divulgá-los ou compartilhá-los fora do \
+trabalho e a guardar com cuidado as planilhas exportadas.
+
+6. Acesso pessoal. Meu login e minha senha são pessoais e intransferíveis. Tudo o que for feito com \
+eles será atribuído a mim.
+
+7. Registro. Minhas ações (validações, listas de exceção, conferências) e este aceite ficam registrados \
+com data, hora e identificação, para fins de auditoria.
+
+8. Descumprimento. O uso indevido pode levar ao bloqueio do acesso, sem prejuízo das medidas cabíveis.
+
+9. Atualizações. Se este termo mudar, será pedido um novo aceite no próximo acesso.

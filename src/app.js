@@ -1,3 +1,4 @@
+import { igesp } from './modules/igesp/routes.js';
 import {regulatorios} from './modules/regulatorio/routes.js';
 import {tratativasOperacao} from './modules/regulatorio/links.js';
 import { cleanupReviews } from './modules/automations/review.routes.js';
@@ -31,6 +32,7 @@ app.get('/api/ready',async(_req,res)=>{try{await pool.query('SELECT 1 FROM platf
 app.use('/api/automation-agent',agentRoutes);
 app.use('/api/tratativas-operacao',tratativasOperacao);
 app.use('/api',router);
+app.use('/api/regulatorio/igesp',igesp);
 app.use('/api/regulatorio',regulatorios);
 app.use('/api/automations',automations);
 // The platform router authenticates every route below, including unknown paths.
