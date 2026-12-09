@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile, unlink } from 'node:fs/promises';
+import { Worker } from 'node:worker_threads';
 import { Router } from 'express';
 import multer from 'multer';
 import pool from '../../config/db.js';
@@ -15,9 +17,10 @@ const aguardando = 'Aguardando aprovação';
 const abasValidas = ['portal', 'gesp', ...tipos, ...listas, 'demitidos'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const tamanhoMb = 12;
+const tamanhoArquivoMb = 110;
 const receber = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: tamanhoMb * 1024 * 1024, files: 3, fields: 4, parts: 8, fieldSize: 4096 },
+  storage: multer.diskStorage({}),
+  limits: { fileSize: tamanhoArquivoMb * 1024 * 1024, files: 3, fields: 4, parts: 8, fieldSize: 4096 },
 }).fields([{ name: 'portal', maxCount: 1 }, { name: 'gesp', maxCount: 1 }, { name: 'demitidos', maxCount: 1 }, { name: 'lista', maxCount: 1 }]);
 
 const erro = (res, status, mensagem) => res.status(status).json({ mensagem });
@@ -50,20 +53,65 @@ function auditar(client, usuario, acao, alvo, dados = {}) {
 
 function receberPlanilhas(req, res, next) {
   receber(req, res, error => {
-    if (error) return erro(res, 400, `Envie planilhas válidas com até ${tamanhoMb} MB de dados por arquivo.`);
+    if (error?.code === 'LIMIT_FILE_SIZE') return erro(res, 413, 'O arquivo excede 110 MB. Exporte uma versão menor e tente novamente.');
+    if (error) return erro(res, 400, 'Envie um arquivo para cada campo de importação.');
     next();
   });
 }
 
-function grade(req, campo, obrigatorio = true) {
+const comArquivos = handler => async (req, res) => {
+  try {
+    await handler(req, res);
+  } finally {
+    await Promise.allSettled(Object.values(req.files ?? {}).flat().map(arquivo => unlink(arquivo.path)));
+  }
+};
+
+async function grade(req, campo, obrigatorio = true) {
   const arquivo = req.files?.[campo]?.[0];
   if (!arquivo && !obrigatorio) return null;
-  if (!arquivo) throw new Error(`Informe o arquivo de ${campo}.`);
+  if (!arquivo) throw new Error('Informe o arquivo de ' + campo + '.');
+  if (arquivo.size > tamanhoMb * 1024 * 1024) throw new Error('Os dados tabulares de ' + campo + ' excedem 12 MB.');
   try {
-    return JSON.parse(arquivo.buffer.toString('utf8'));
+    return JSON.parse(await readFile(arquivo.path, 'utf8'));
   } catch {
-    throw new Error(`Não foi possível ler a tabela de ${campo}.`);
+    throw new Error('Não foi possível ler a tabela de ' + campo + '.');
   }
+}
+
+function xlsxOriginal(arquivo) {
+  return arquivo && arquivo.mimetype !== 'application/json' && /\.xls[xm]$/i.test(arquivo.originalname);
+}
+
+function lerPlanilhas({ portal, efetivos, documentos }) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./ler-planilhas-worker.js', import.meta.url), {
+      workerData: { portal, efetivos, documentos }, resourceLimits: { maxOldGenerationSizeMb: 256 },
+      execArgv: [],
+    });
+    let resposta;
+    let expirou = false;
+    const timer = setTimeout(() => {
+      expirou = true;
+      void worker.terminate();
+    }, 360000);
+    worker.once('message', dados => { resposta = dados; });
+    worker.once('error', error => {
+      console.error('[IGESP] Leitura em segundo plano:', error.code || error.name);
+    });
+    worker.once('exit', code => {
+      clearTimeout(timer);
+      if (expirou) {
+        reject(new Error('A leitura das planilhas excedeu seis minutos. Exporte um período menor e tente novamente.'));
+      } else if (resposta?.erro) {
+        reject(new Error(resposta.erro));
+      } else if (code === 0 && resposta?.resultado) {
+        resolve(resposta.resultado);
+      } else {
+        reject(new Error('A leitura da planilha foi interrompida. Confira se o arquivo está completo e tente novamente.'));
+      }
+    });
+  });
 }
 
 igesp.use(permissao('gesp'));
@@ -99,7 +147,7 @@ igesp.get('/conferencias', async (_req, res) => {
   res.json(rows);
 });
 
-igesp.post('/conferencias', receberPlanilhas, async (req, res) => {
+igesp.post('/conferencias', receberPlanilhas, comArquivos(async (req, res) => {
   const separar = valor => texto(valor, 500).split(',').map(v => v.trim()).filter(Boolean);
   const { empresas = '54', filiais = '2V,Z0', cargo = 'VIGIL', dias = '30' } = req.body ?? {};
   const filtros = {
@@ -111,9 +159,21 @@ igesp.post('/conferencias', receberPlanilhas, async (req, res) => {
   }
   let portal, gesp, demitidos;
   try {
-    portal = grade(req, 'portal');
-    gesp = grade(req, 'gesp');
-    demitidos = grade(req, 'demitidos', false);
+    gesp = await grade(req, 'gesp');
+    const portalOriginal = req.files?.portal?.[0];
+    const efetivosOriginal = req.files?.demitidos?.[0];
+    const portalXlsx = xlsxOriginal(portalOriginal);
+    const efetivosXlsx = xlsxOriginal(efetivosOriginal);
+    if (portalXlsx && portalOriginal.size > 25 * 1024 ** 2) {
+      throw new Error('Portal GPS: envie um XLSX de até 25 MB. Exporte um período menor e tente novamente.');
+    }
+    const tabelas = portalXlsx || efetivosXlsx ? await lerPlanilhas({
+      portal: portalXlsx ? portalOriginal.path : null,
+      efetivos: efetivosXlsx ? efetivosOriginal.path : null,
+      documentos: efetivosXlsx ? tratarLista(gesp, 'GESP').map(item => item.CPF) : [],
+    }) : {};
+    portal = tabelas.portal ?? await grade(req, 'portal');
+    demitidos = tabelas.demitidos ?? await grade(req, 'demitidos', false);
   } catch (e) { return erro(res, 400, e.message); }
   const { rows: regras } = await pool.query('SELECT lista,cpf,nome,observacao FROM igesp_excecoes ORDER BY cpf');
   const excecoes = Object.fromEntries(listas.map(lista => [lista, regras.filter(r => r.lista === lista)
@@ -149,7 +209,7 @@ igesp.post('/conferencias', receberPlanilhas, async (req, res) => {
     await auditar(client, req.user, 'conferencia_criada', id, { resumo });
   });
   res.status(201).json({ id, resumo });
-});
+}));
 
 igesp.param('id', (req, res, next, id) => uuid.test(id) ? next() : erro(res, 404, 'Conferência não encontrada.'));
 
@@ -281,10 +341,10 @@ igesp.get('/excecoes/:lista', async (req, res) => {
   res.json(rows);
 });
 
-igesp.post('/excecoes/:lista', permissao('gesp_gerenciar'), receberPlanilhas, async (req, res) => {
+igesp.post('/excecoes/:lista', permissao('gesp_gerenciar'), receberPlanilhas, comArquivos(async (req, res) => {
   let dados;
   try {
-    const origem = grade(req, 'lista', false);
+    const origem = await grade(req, 'lista', false);
     const { cpf, nome, observacao } = req.body ?? {};
     const registros = origem ? tratarLista(origem) : [{ CPF: cpfNormalizado(cpf), Nome: nome, 'Observação': observacao }];
     dados = registros.filter(r => r.CPF).map(r => ({
@@ -301,7 +361,7 @@ igesp.post('/excecoes/:lista', permissao('gesp_gerenciar'), receberPlanilhas, as
     await auditar(client, req.user, 'excecao_salva', req.params.lista, { registros: dados });
   });
   res.status(201).json({ quantidade: dados.length });
-});
+}));
 
 igesp.delete('/excecoes/:lista/:cpf', permissao('gesp_gerenciar'), async (req, res) => {
   const cpf = cpfNormalizado(req.params.cpf);

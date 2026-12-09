@@ -81,6 +81,9 @@ const dtAdmissao = item => valor(item, ['DT ADMISSAO', 'DATA ADMISSAO', 'ADMISSA
 const dtDemissao = item => valor(item, ['DT DEMISSAO', 'DATA DEMISSAO', 'DEMISSAO', 'DT RESCISAO', 'DATA RESCISAO']);
 
 function dia(valor) {
+  if (/^\d{5}(?:\.\d+)?$/.test(valor)) {
+    return Date.UTC(1899, 11, 30) + Math.floor(Number(valor)) * 86400000;
+  }
   const data = /^(\d{4})-(\d\d)-(\d\d)/.exec(valor);
   const br = /^(\d\d?)[/.-](\d\d?)[/.-](\d{4})/.exec(valor);
   if (!data && !br) return null;
