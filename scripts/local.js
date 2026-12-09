@@ -17,7 +17,9 @@ process.chdir(storage);
 const {localDatabase}=await import('../dev/database.js');
 const pool=await localDatabase(path.join(storage,'database'));
 let server,stopping=false,stopAgent=async()=>{};
-async function stop(code=0){if(stopping)return;stopping=true;await stopAgent();if(server)await new Promise(r=>server.close(r));await pool.end();process.exit(typeof code==='number'?code:0);}
+const {fecharWhatsAppWeb}=await import('../src/modules/regulatorio/whatsapp-web.js');
+const {fecharOutlook}=await import('../src/modules/regulatorio/outlook-web.js');
+async function stop(code=0){if(stopping)return;stopping=true;await stopAgent();if(server)await new Promise(r=>server.close(r));await fecharWhatsAppWeb();await fecharOutlook();await pool.end();process.exit(typeof code==='number'?code:0);}
 process.on('SIGINT',stop);process.on('SIGTERM',stop);
 if(process.env.LOCAL_MANAGED==='1'){process.stdin.resume();process.stdin.once('data',()=>stop());process.stdin.once('end',()=>stop());}
 try{

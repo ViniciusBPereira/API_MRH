@@ -77,7 +77,9 @@ export async function gruposWhatsAppWeb(){
 export async function enviarWhatsAppWeb(destino,texto){
   if(!webPronto())return {estado:'WhatsApp desconectado'};
   try{
-    const chat=/@g\.us$/.test(destino)?destino:(await cliente.getNumberId(destino))?._serialized;
+    const conta=cliente.info?.wid;
+    const chat=/@g\.us$/.test(destino)?destino:
+      destino===conta?.user?conta._serialized:(await cliente.getNumberId(destino))?._serialized;
     if(!chat)return {estado:'Número indisponível no WhatsApp'};
     const mensagem=await cliente.sendMessage(chat,texto,{sendSeen:false});
     return mensagem?.id?{estado:'Enviado pelo WhatsApp Web',mensagemId:mensagem.id._serialized}:{estado:'Sem confirmação'};

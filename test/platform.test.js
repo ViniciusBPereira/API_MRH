@@ -42,6 +42,79 @@ test('unauthenticated requests cannot read, mutate, export or open legacy upload
   assert.equal((await request('/eventos/presencas',{method:'POST',body:{acao:'listar'}})).status,401);
   const raw=await fetch(base.replace('/api','')+'/uploads/action-plans/test.pdf');assert.equal(raw.status,404);
 });
+test('teste real de mensagens exige administrador e inicialização local explícita',async()=>{
+  const path='/regulatorio/avisos-whatsapp/testar';
+  const post={method:'POST',body:{}};
+  assert.equal((await request(path,post)).status,401);
+  assert.equal((await request(path,{...post,token:adminToken})).status,404);
+});
+test('a configuração do Outlook fica restrita ao administrador designado',async()=>{
+  const path='/regulatorio/outlook-web';
+  const post={method:'POST',body:{}};
+  const anterior=process.env.NC_OUTLOOK_OPERATOR_EMAIL;
+  const ativo=process.env.NC_OUTLOOK_WEB;
+  try{
+    process.env.NC_OUTLOOK_WEB='true';
+    process.env.NC_OUTLOOK_OPERATOR_EMAIL='outro@example.test';
+    assert.equal((await request(path+'/conectar',post)).status,401);
+    assert.equal((await request(path+'/conectar',{...post,token:adminToken})).status,403);
+    assert.equal((await request(path+'/verificar',{...post,token:adminToken})).status,403);
+    assert.equal((await request(path+'/admin',{token:adminToken})).status,403);
+    assert.deepEqual((await request(path,{token:adminToken})).data,{ativo:true});
+    process.env.NC_OUTLOOK_OPERATOR_EMAIL=credentials.email;
+    assert.equal((await request(path+'/admin',{token:adminToken})).data.estado,'desconectado');
+  }finally{
+    if(anterior===undefined)delete process.env.NC_OUTLOOK_OPERATOR_EMAIL;
+    else process.env.NC_OUTLOOK_OPERATOR_EMAIL=anterior;
+    if(ativo===undefined)delete process.env.NC_OUTLOOK_WEB;
+    else process.env.NC_OUTLOOK_WEB=ativo;
+  }
+});
+test('a single audit link accepts evidence per NC and cannot open another audit',async()=>{
+  const auditoria=randomUUID(), outra=randomUUID(), nc=randomUUID(), segunda=randomUUID(), fora=randomUUID();
+  await db.query("INSERT INTO reg_auditoria VALUES($1,42,'CR Teste',$2)",[auditoria,'{"colaborador":"Vigilante Teste"}']);
+  for(const [id,audit] of [[nc,auditoria],[segunda,auditoria],[fora,outra]]){
+    await db.query("INSERT INTO reg_nc(id,auditoria,pergunta_id,numero,pergunta,origem) VALUES($1,$2,$3,42,'Questão','{}')",
+      [id,audit,randomUUID()]);
+  }
+  const path='/regulatorio/auditorias/'+auditoria+'/link';
+  const body={pedido:randomUUID()};
+  assert.equal((await request(path,{method:'POST',body})).status,401);
+  const link=await request(path,{method:'POST',token:adminToken,body});
+  assert.equal(link.status,200,JSON.stringify(link.data));
+  assert.equal((await request(path,{method:'POST',token:adminToken,body})).status,409);
+  const token=new URL(link.data.url).hash.slice(1);
+  const endpoint=base+'/tratativas-operacao';
+  const headers={'X-NC-Link':token};
+  const auditoriaPublica=await (await fetch(endpoint,{headers})).json();
+  assert.equal(auditoriaPublica.vigilante,'Vigilante Teste');
+  assert.deepEqual(auditoriaPublica.itens.map(item=>item.id).sort(),[nc,segunda].sort());
+  assert.equal(auditoriaPublica.itens[0].origem,undefined);
+  const submit=(id,tipo='pdf')=>{
+    const form=new FormData();
+    form.set('operador','Operadora de Teste');form.set('nota','Correção aplicada');form.set('versao','1');
+    form.set('arquivo',new Blob([tipo==='pdf'?'%PDF-1.7':'inválido']),'evidencia.pdf');
+    return fetch(endpoint+'/'+id,{method:'POST',headers,body:form});
+  };
+  assert.equal((await submit(fora)).status,409);
+  assert.equal((await submit(nc,'inválido')).status,400);
+  const registro=await submit(nc);
+  assert.equal(registro.status,204,await registro.text());
+  assert.equal((await submit(nc)).status,409);
+  const {rows}=await db.query("SELECT n.estado,a.operador,e.detalhe FROM reg_nc n JOIN reg_nc_anexo a ON a.nc=n.id JOIN reg_nc_evento e ON e.nc=n.id WHERE n.id=$1",[nc]);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].estado,'Tratada');
+  assert.equal(rows[0].operador,'Operadora de Teste');
+  assert.equal(rows[0].detalhe.operador,'Operadora de Teste');
+  assert.equal((await db.query('SELECT estado FROM reg_nc WHERE id=$1',[segunda])).rows[0].estado,'Aberta');
+  await db.query("UPDATE reg_auditoria_link SET expira_em=now()-interval '1 s' WHERE id=$1",[body.pedido]);
+  assert.equal((await fetch(endpoint,{headers})).status,410);
+  await db.query('DELETE FROM reg_auditoria_link WHERE id=$1',[body.pedido]);
+  await db.query('DELETE FROM reg_nc_anexo WHERE nc=$1',[nc]);
+  await db.query('DELETE FROM reg_nc_evento WHERE nc=$1',[nc]);
+  await db.query('DELETE FROM reg_nc WHERE id=ANY($1::uuid[])',[[nc,segunda,fora]]);
+  await db.query('DELETE FROM reg_auditoria WHERE auditoria=$1',[auditoria]);
+});
 test('new users have no applications and cannot administer accounts',async()=>{
   await request('/auth/register',{method:'POST',body:{...credentials,nome:'Leitor Teste',email:'reader@example.test'}});
   userId=(await db.query("SELECT id FROM platform_users WHERE email='reader@example.test'")).rows[0].id;
@@ -273,7 +346,8 @@ test('sincronização guarda tarefa filha pelo pai e preserva o histórico quand
     origem:{colaborador:'vigilante de teste',mais_recente:true},
     filhas:[{numero:43,nome:'NC - Usa uniforme',status:'REALIZADA',termino}]
   }];
-  t.mock.method(corp,'query',async()=>({rows:origem}));
+  t.mock.method(corp,'query',async(_sql,args)=>({rows:args.length===1?origem:
+    origem.map(pai=>({pai:String(pai.numero),tarefas:pai.filhas}))}));
   const sincronizar=()=>request('/regulatorio/sincronizar',{token,method:'POST',body:{}});
   assert.equal((await sincronizar()).status,200);
   origem=[];
@@ -287,4 +361,31 @@ test('sincronização guarda tarefa filha pelo pai e preserva o histórico quand
   assert.deepEqual(pai.origem.tarefas_nc.map(item=>[item.numero,item.realizada]),[[43,true]]);
   assert.equal(nc.estado,'Tratada');
   assert.equal(nc.presente,false);
+});
+
+test('a remoção de uma filha aberta preserva seu checklist e não dá baixa na pergunta',async t=>{
+  const token=(await request('/auth/login',{method:'POST',body:credentials})).data.token;
+  const {default:corp}=await import('../src/config/corpDb.js');
+  const auditoria=randomUUID(),pergunta_id=randomUUID();
+  const pergunta='Usa uniforme?';
+  const realizada={numero:52,nome:'NC - Usa uniforme',status:85,termino:'2026-12-06T15:00:00.000Z'};
+  const aberta={numero:53,nome:'NC - Usa uniforme',status:84,prazo:'2026-12-08',
+    checklist:[{tipo:2,pergunta:'Foto',resposta:'https://exemplo.test/foto.jpg'}]};
+  const pai={auditoria,numero:51,contrato:'CR de teste',pergunta_id,pergunta,origem:{colaborador:'Vigilante Teste'}};
+  let filhas=[realizada,aberta];
+  t.mock.method(corp,'query',async(_sql,args)=>({rows:args.length===1?[pai]:
+    [{pai:String(pai.numero),tarefas:filhas}]}));
+  const sincronizar=()=>request('/regulatorio/sincronizar',{token,method:'POST',body:{}});
+  assert.equal((await sincronizar()).data.copiadas,2);
+  filhas=[realizada];
+  const segunda=await sincronizar();
+  assert.equal(segunda.status,200,JSON.stringify(segunda.data));
+  assert.equal(segunda.data.tratadas,0);
+  const {data}=await request('/regulatorio/auditorias/'+auditoria+'/legado',{token});
+  const arquivada=data.find(item=>item.numero===aberta.numero);
+  assert.equal(arquivada.arquivada,true);
+  assert.equal(arquivada.realizada,false);
+  assert.deepEqual(arquivada.checklist[0].fotos,['https://exemplo.test/foto.jpg']);
+  const {rows:[nc]}=await db.query('SELECT presente,estado FROM reg_nc WHERE pergunta_id=$1',[pergunta_id]);
+  assert.deepEqual(nc,{presente:true,estado:'Aberta'});
 });

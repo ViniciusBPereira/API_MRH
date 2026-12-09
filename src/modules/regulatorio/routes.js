@@ -1,4 +1,4 @@
-import {identificarBaixas,aplicarBaixas,tarefaRealizada} from './baixas.js';
+import {sincronizarNC} from './sincronizacao.js';
 import {Router} from 'express';
 import {carteiras} from './carteiras.js';
 import {enviarWhatsAppWeb,webAtivo,webPronto} from './whatsapp-web.js';
@@ -6,7 +6,9 @@ import {anexos} from './anexos.js';
 import nodemailer from 'nodemailer';
 import pool from '../../config/db.js';
 import {permit} from '../../platform/auth.js';
-import {buscarAuditorias,buscarLegado,buscarChecklist} from './gps.js';
+import {buscarLegado,buscarChecklist,fotosDoChecklist} from './gps.js';
+import {registrarLinksAuditoria} from './links.js';
+import {rotasAvisos} from './avisos.js';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const manage=permit('regulatorio','tratar');
@@ -15,6 +17,8 @@ regulatorios.use(permit('regulatorio'));
 carteiras(regulatorios);
 regulatorios.param('id',(req,res,next,id)=>uuid.test(id)?next():res.sendStatus(400));
 anexos(regulatorios);
+registrarLinksAuditoria(regulatorios);
+rotasAvisos(regulatorios);
 
 regulatorios.get('/auditorias/:id/checklist',async(req,res)=>{
  const vinculada=await pool.query('SELECT 1 FROM reg_auditoria WHERE auditoria=$1 UNION ALL SELECT 1 FROM reg_nc WHERE auditoria=$1 LIMIT 1',[req.params.id]);
@@ -29,51 +33,29 @@ regulatorios.get('/',async(req,res)=>{
     FROM reg_nc n LEFT JOIN platform_users u ON u.id=n.responsavel
     ORDER BY n.presente DESC,(n.estado='Tratada'),n.prazo NULLS LAST,n.numero DESC,n.pergunta`);
   const sync=await pool.query('SELECT ultima FROM reg_nc_sync WHERE id=1');
-  const auditorias=await pool.query('SELECT auditoria,numero,contrato,origem FROM reg_auditoria');
-  res.json({itens:rows,auditorias:auditorias.rows,ultima:sync.rows[0]?.ultima??null});
+  const auditorias=await pool.query(`SELECT a.auditoria,a.numero,a.contrato,jsonb_set(a.origem,'{tarefas_nc}',
+    coalesce((SELECT jsonb_agg(tarefa-'checklist' ORDER BY ordem)
+      FROM jsonb_array_elements(a.origem->'tarefas_nc') WITH ORDINALITY AS t(tarefa,ordem)),'[]')) AS origem
+    FROM reg_auditoria a`);
+  let regrasOuro=null;
+  if(process.env.NC_REGRAS_OURO){
+    try{
+      const lista=JSON.parse(process.env.NC_REGRAS_OURO);
+      if(Array.isArray(lista)&&lista.length&&lista.every(n=>typeof n==='string'&&n.trim()))regrasOuro=lista;
+    }catch{ /* O indicador fica sem valor se a lista estiver indisponível. */ }
+  }
+  res.json({itens:rows,auditorias:auditorias.rows,ultima:sync.rows[0]?.ultima??null,regrasOuro});
 });
 
 regulatorios.post('/sincronizar',manage,async(req,res)=>{
- const db=await pool.connect();
- try{
-  await db.query('BEGIN');
-  const lock=await db.query('SELECT pg_try_advisory_xact_lock(701907) AS ok');
-  if(!lock.rows[0].ok){await db.query('ROLLBACK');return res.status(409).json({mensagem:'Já existe uma sincronização em andamento.'});}
-  let rows;
-  try{rows=await buscarAuditorias();}catch{
-    await db.query('ROLLBACK');return res.status(503).json({mensagem:'Falha na consulta ao GPSVISTA. Confira a VPN, as variáveis CORP_DB_* e a permissão de leitura em dw_vista. As tratativas existentes estão disponíveis.'});
+  try{
+    const resultado=await sincronizarNC({autor:req.user.id});
+    if(!resultado)return res.status(409).json({mensagem:'Já existe uma sincronização em andamento.'});
+    res.json(resultado);
+  }catch(error){
+    if(error.code==='57014')return res.status(503).json({mensagem:'A consulta ao GPSVISTA excedeu o tempo limite. O painel segue com a última sincronização concluída.'});
+    res.status(503).json({mensagem:'Falha ao sincronizar o GPSVISTA. Confira a VPN e o banco da plataforma.'});
   }
-  const {baixas,semVinculo}=identificarBaixas(rows);
-  const realizadas=new Map(baixas.map(item=>[`${item.auditoria}/${item.pergunta_id}`,{
-    termino:item.termino,tarefas:item.tarefas
-  }]));
-  const auditorias=new Map();
-  for(const {auditoria,numero,contrato,origem,filhas} of rows){
-    if(auditorias.has(auditoria))continue;
-    auditorias.set(auditoria,{auditoria,numero,contrato,origem:{
-      ...origem,fora_origem:false,tarefas_nc:(filhas??[]).map(filha=>({...filha,realizada:tarefaRealizada(filha)}))
-    }});
-  }
-  await db.query(`INSERT INTO reg_auditoria SELECT * FROM jsonb_to_recordset($1::jsonb)
-    AS a(auditoria uuid,numero integer,contrato text,origem jsonb)
-    ON CONFLICT(auditoria) DO UPDATE SET numero=excluded.numero,contrato=excluded.contrato,origem=excluded.origem`,
-    [JSON.stringify([...auditorias.values()])]);
-  await db.query(`UPDATE reg_auditoria
-    SET origem=origem||'{"fora_origem":true,"mais_recente":false}'::jsonb
-    WHERE NOT (auditoria=ANY($1::uuid[])) AND origem->>'fora_origem' IS DISTINCT FROM 'true'`,[[...auditorias.keys()]]);
-  rows=rows.filter(r=>r.pergunta_id);
-  await db.query('UPDATE reg_nc SET presente=false WHERE presente');
-  await db.query(`INSERT INTO reg_nc(auditoria,pergunta_id,numero,pergunta,contrato,origem)
-    SELECT auditoria,pergunta_id,numero,pergunta,contrato,origem FROM jsonb_to_recordset($1::jsonb)
-    AS x(auditoria uuid,pergunta_id uuid,numero integer,pergunta text,contrato text,origem jsonb)
-    ON CONFLICT(auditoria,pergunta_id) DO UPDATE SET pergunta=excluded.pergunta,contrato=excluded.contrato,
-    numero=excluded.numero,origem=excluded.origem,presente=true`,[JSON.stringify(rows.map(({filhas,...nc})=>({
-      ...nc,origem:{...nc.origem,realizada_gps:realizadas.get(`${nc.auditoria}/${nc.pergunta_id}`)??null}
-    })))]);
-  const tratadas=await aplicarBaixas(db,baixas,req.user.id);
-  await db.query('INSERT INTO reg_nc_sync VALUES(1,now()) ON CONFLICT(id) DO UPDATE SET ultima=excluded.ultima');
-  await db.query('COMMIT');res.json({total:rows.length,tratadas,semVinculo,realizadas:realizadas.size});
- }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
 });
 
 regulatorios.get('/responsaveis',manage,async(req,res)=>{
@@ -82,7 +64,12 @@ regulatorios.get('/responsaveis',manage,async(req,res)=>{
  res.json(rows);
 });
 regulatorios.get('/:id/historico',async(req,res)=>{
- const {rows}=await pool.query('SELECT e.*,u.nome FROM reg_nc_evento e JOIN platform_users u ON u.id=e.autor WHERE nc=$1 ORDER BY criado DESC',[req.params.id]);res.json(rows);
+ const {rows}=await pool.query("SELECT e.*,coalesce(e.detalhe->>'operador',u.nome) AS nome FROM reg_nc_evento e JOIN platform_users u ON u.id=e.autor WHERE nc=$1 ORDER BY criado DESC",[req.params.id]);res.json(rows);
+});
+regulatorios.get('/auditorias/:id/legado',async(req,res)=>{
+ const {rows:[a]}=await pool.query('SELECT origem FROM reg_auditoria WHERE auditoria=$1',[req.params.id]);
+ if(!a)return res.sendStatus(404);
+ res.json((a.origem.tarefas_nc??[]).map(t=>({...t,checklist:fotosDoChecklist(t.checklist)})));
 });
 regulatorios.get('/:id/legado',async(req,res)=>{
  const n=await pool.query('SELECT numero FROM reg_nc WHERE id=$1',[req.params.id]);

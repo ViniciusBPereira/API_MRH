@@ -28,6 +28,31 @@ test('tarefas ambíguas ou sem término não encerram a auditoria',()=>{
   assert.equal(identificarBaixas([a]).baixas.length,0);
 });
 
+test('status 85 realiza a filha mesmo com data ausente e outros códigos ficam abertos',()=>{
+  const filhas=[{nome:'NC - LOGO GRABER',numero:101,status:85,termino:null}];
+  const nc=pergunta('TEM LOGO DA GRABER?',filhas);
+  assert.deepEqual(identificarBaixas([nc]).baixas[0].tarefas,[101]);
+  assert.equal(identificarBaixas([nc]).baixas[0].termino,null);
+  filhas[0].status='84';
+  assert.equal(identificarBaixas([nc]).baixas.length,0);
+});
+
+test('três filhas finalizadas entre quatro correspondem às cinco respostas negativas da auditoria',()=>{
+  const filhas=[
+    filha('NC - CRACHÁ VIGILANTE',1,'ABERTA'),
+    filha('NC - LOGO GRABER',2),
+    filha('NC - VALIDADE CRACHÁ',3),
+    filha('NC - CNV NÃO IGUAL',4),
+  ];
+  const perguntas=[
+    'TEM CRACHÁ PADRÃO VIGILANTE?','TEM LOGO DA GRABER?',
+    'O CRACHA ESTÁ DENTRO DA VALIDADE DE 2 ANOS?','Nº DA CNV NO CRACHA É IGUAL AO DA CNV?',
+    'O CONTRATO POSSUI SERVIÇOS DE VIGILÂNCIA E CONTROLE DE ACESSO SIMULTÂNEOS?',
+  ];
+  const {baixas}=identificarBaixas(perguntas.map(descricao=>pergunta(descricao,filhas)));
+  assert.deepEqual(baixas.flatMap(baixa=>baixa.tarefas),[2,3,4]);
+});
+
 test('guarda a data da filha, preserva as notas e respeita uma reabertura manual',async()=>{
   const db=await setupDatabase();
   try{
@@ -59,7 +84,7 @@ test('consulta do DW associa filhas pelo número da auditoria e pelo checklist c
       CREATE SCHEMA dw_vista;
       CREATE TABLE dw_vista.dm_cr(id_cr text,descricao text,diretorregional text,gerenteregional text,gerente text,supervisor text);
       CREATE TABLE dw_vista.ft_tarefa(id uuid,numero int,estruturaidcr text,nome text,status text,
-        terminoreal timestamptz,executadopor text,checklistid uuid,tarefapai int,prazo timestamptz);
+        terminoreal timestamptz,executadopor text,checklistid uuid,tarefapai int,prazo timestamptz,inicioreal timestamptz);
       CREATE TABLE dw_vista.ft_checklist_resposta_full(id int,tarefaid uuid,perguntaid uuid,perguntadescricao text,
         conteudo text,checklistid uuid,tipo int,ultimaresposta timestamp,data timestamp);
       INSERT INTO dw_vista.dm_cr(id_cr,descricao) VALUES ('1','Contrato');

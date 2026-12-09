@@ -13,8 +13,9 @@ function normalizar(texto){
 }
 
 export function tarefaRealizada(tarefa){
-  return ['finalizada','realizada'].includes(normalizar(tarefa.status)) &&
-    Number.isFinite(Date.parse(tarefa.termino));
+  const status=normalizar(tarefa.status);
+  return String(tarefa.status??'').trim()==='85'||
+    (['finalizada','realizada'].includes(status) && Number.isFinite(Date.parse(tarefa.termino)));
 }
 
 export function identificarBaixas(rows){
@@ -54,8 +55,9 @@ export function identificarBaixas(rows){
 
     for(const [nc,tarefas] of vinculadas){
       if(abertaSemVinculo || !tarefas.every(t=>t.finalizada)) continue;
-      const ultima=tarefas.reduce((a,b)=>Date.parse(a.termino)>=Date.parse(b.termino)?a:b);
-      baixas.push({auditoria:nc.auditoria, pergunta_id:nc.pergunta_id, termino:ultima.termino,
+      const datas=tarefas.map(t=>t.termino).filter(t=>Number.isFinite(Date.parse(t)));
+      const ultima=datas.sort((a,b)=>Date.parse(b)-Date.parse(a))[0]??null;
+      baixas.push({auditoria:nc.auditoria, pergunta_id:nc.pergunta_id, termino:ultima,
         tarefas:tarefas.map(t=>t.numero)});
     }
   }

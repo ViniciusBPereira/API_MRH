@@ -1,4 +1,5 @@
 import {regulatorios} from './modules/regulatorio/routes.js';
+import {tratativasOperacao} from './modules/regulatorio/links.js';
 import { cleanupReviews } from './modules/automations/review.routes.js';
 import { expirePreviews } from './modules/automations/monitor.routes.js';
 import express from 'express';
@@ -28,6 +29,7 @@ app.use((req,res,next)=>{if(['POST','PUT','PATCH'].includes(req.method)&&req.is(
 app.get('/api/health',(_req,res)=>res.json({status:'ok'}));
 app.get('/api/ready',async(_req,res)=>{try{await pool.query('SELECT 1 FROM platform_users LIMIT 1');res.json({status:'ready'});}catch{res.status(503).json({status:'unavailable'});}});
 app.use('/api/automation-agent',agentRoutes);
+app.use('/api/tratativas-operacao',tratativasOperacao);
 app.use('/api',router);
 app.use('/api/regulatorio',regulatorios);
 app.use('/api/automations',automations);
