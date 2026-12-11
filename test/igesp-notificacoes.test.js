@@ -122,24 +122,25 @@ test('conferência concluída envia a visão geral a todos com acesso ao IGESP',
   const auditoria = await db.query("SELECT 1 FROM igesp_auditoria WHERE acao='notificacao_enviada'");
   assert.equal(auditoria.rows.length, 2);
 
-  // Outlook Web: um e-mail por destinatário, aguardando a vez quando o navegador está ocupado.
-  const chamadas = [];
-  let ocupadas = 1;
-  definirEnvioOutlookParaTeste(async (destino, assunto, texto, extras) => {
-    chamadas.push({ destino, assunto, texto });
-    assert.match(extras.html, /Conferência concluída/);
-    assert.equal(extras.trechos.length, 3);
-    for (const trecho of extras.trechos) assert.ok(extras.html.includes(trecho), trecho);
-    if (ocupadas-- > 0) return 'O navegador do Outlook já está enviando outra cobrança. Aguarde e tente novamente.';
-    return 'Outlook confirmou o envio.';
+  // Outlook Web do IGESP: um lote por conferência, um e-mail por destinatário, cada um com o próprio resultado.
+  const lotes = [];
+  definirEnvioOutlookParaTeste(async mensagens => {
+    lotes.push(mensagens);
+    for (const { html, trechos } of mensagens) {
+      assert.match(html, /Conferência concluída/);
+      assert.equal(trechos.length, 3);
+      for (const trecho of trechos) assert.ok(html.includes(trecho), trecho);
+    }
+    return mensagens.map(({ destino }) => destino.startsWith('leitor') ? 'Envio sem confirmação do Outlook.' : 'Outlook confirmou o envio.');
   });
-  Object.assign(process.env, { IGESP_EMAIL_MODO: 'outlook-web', IGESP_OUTLOOK_ESPERA_MS: '5' });
-  t.after(() => { definirEnvioOutlookParaTeste(null); delete process.env.IGESP_OUTLOOK_ESPERA_MS; });
+  process.env.IGESP_EMAIL_MODO = 'outlook-web';
+  t.after(() => definirEnvioOutlookParaTeste(null));
   const outlook = esperar(await chamar('/conferencias/' + id + '/notificar', gestor, 'POST', { pedido: randomUUID() }), 200);
   assert.equal(outlook.modo, 'outlook-web');
-  assert.deepEqual(outlook.resultado.map(r => [r.email, r.ok]), [['gestor@example.test', true], ['leitor@example.test', true]]);
-  assert.deepEqual(chamadas.map(c => c.destino), ['gestor@example.test', 'gestor@example.test', 'leitor@example.test']);
-  for (const { texto } of chamadas) assert.doesNotMatch(texto, /^\s*- /m);
+  assert.deepEqual(outlook.resultado.map(r => [r.email, r.ok]), [['gestor@example.test', true], ['leitor@example.test', false]]);
+  assert.equal(lotes.length, 1);
+  assert.deepEqual(lotes[0].map(m => m.destino), ['gestor@example.test', 'leitor@example.test']);
+  for (const { texto } of lotes[0]) assert.doesNotMatch(texto, /^\s*- /m);
   assert.equal((await emls()).length, 4);
 });
 
@@ -149,7 +150,7 @@ test('destino de teste só vale no ambiente local', () => {
     Object.assign(process.env, { IGESP_EMAIL_TESTE: 'Teste@Example.test', NODE_ENV: 'production', SERVE_FRONTEND: 'true' });
     delete process.env.IGESP_EMAIL_MODO;
     assert.equal(destinoDeTeste(), null);
-    assert.equal(modoEnvio(), 'smtp');
+    assert.equal(modoEnvio(), 'desligado');
     process.env.NODE_ENV = 'development';
     assert.equal(destinoDeTeste(), 'teste@example.test');
     assert.equal(modoEnvio(), 'arquivo');

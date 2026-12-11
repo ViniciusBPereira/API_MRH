@@ -4,10 +4,10 @@ import path from 'node:path';
 import nodemailer from 'nodemailer';
 import pool from '../../config/db.js';
 import { permit } from '../../platform/auth.js';
-import { baseDoLink } from '../regulatorio/links.js';
-import { enviarEmailOutlook } from '../regulatorio/outlook-web.js';
-import { enviarEmail } from '../regulatorio/smtp.js';
 import { tipos } from './comparar.js';
+import { ENVIADO, enviarLoteOutlook } from './outlook.js';
+
+// Independente da Tratativa NC: usa apenas variáveis IGESP_* e módulos desta pasta.
 
 // Ao concluir uma conferência, envia a visão geral por e-mail a todos os usuários
 // ativos com acesso ao IGESP. Roda após a resposta da importação, sem agendador.
@@ -34,12 +34,39 @@ const SQL_DESTINATARIOS = `SELECT nome,email FROM platform_users
 
 const ambienteLocal = () => process.env.NODE_ENV === 'development' && process.env.SERVE_FRONTEND === 'true';
 
-// arquivo: grava .eml + .html na pasta local (padrão no "npm run local"); smtp: usa NC_SMTP_*;
-// outlook-web: usa o navegador do Outlook já pareado (NC_OUTLOOK_*), um e-mail por destinatário, em texto; desligado: não envia.
+// arquivo: grava .eml + .html na pasta local (padrão no "npm run local"); smtp: usa IGESP_SMTP_*;
+// outlook-web: navegador do Outlook pareado só para o IGESP (IGESP_OUTLOOK_*), um e-mail por destinatário;
+// desligado: não envia (padrão no servidor enquanto IGESP_EMAIL_MODO não for definido).
 export function modoEnvio() {
   const modo = process.env.IGESP_EMAIL_MODO;
   if (['arquivo', 'smtp', 'outlook-web', 'desligado'].includes(modo)) return modo;
-  return ambienteLocal() ? 'arquivo' : 'smtp';
+  return ambienteLocal() ? 'arquivo' : 'desligado';
+}
+
+// Endereço da plataforma usado no botão do e-mail: IGESP_LINK_BASE_URL ou a primeira origem de CORS_ORIGINS.
+export function baseDoLink() {
+  const base = process.env.IGESP_LINK_BASE_URL || (process.env.CORS_ORIGINS || '').split(',')[0].trim();
+  try {
+    const url = new URL(base);
+    if (!url.username && !url.password && ['https:', 'http:'].includes(url.protocol)) return url.origin;
+  } catch { /* sem link: o e-mail sai sem o botão */ }
+  return null;
+}
+
+async function enviarSmtp(destino, { assunto, texto, html }) {
+  const { IGESP_SMTP_HOST: host, IGESP_SMTP_FROM: from, IGESP_SMTP_USER: user, IGESP_SMTP_PASS: pass } = process.env;
+  if (!host || !from) return 'Configure IGESP_SMTP_HOST e IGESP_SMTP_FROM.';
+  const port = Number(process.env.IGESP_SMTP_PORT || 587);
+  const transporte = nodemailer.createTransport({ host, port, secure: port === 465, requireTLS: port !== 465,
+    auth: user ? { user, pass } : undefined, connectionTimeout: 10000, socketTimeout: 20000 });
+  try {
+    const entrega = await transporte.sendMail({ from, to: destino, subject: assunto, text: texto, html });
+    return entrega.accepted.length ? aceito : 'O servidor de e-mail recusou o destinatário.';
+  } catch (e) {
+    if (e.code === 'EAUTH') return 'O SMTP recusou a autenticação. Confira IGESP_SMTP_USER e IGESP_SMTP_PASS.';
+    if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'EDNS'].includes(e.code)) return 'Não foi possível conectar ao SMTP do IGESP.';
+    return 'Falha no envio por SMTP.';
+  }
 }
 
 // Só no ambiente local: IGESP_EMAIL_TESTE substitui todos os destinatários por um único endereço de teste.
@@ -54,9 +81,6 @@ async function listarDestinatarios() {
   return (await pool.query(SQL_DESTINATARIOS)).rows;
 }
 
-const ocupadoOutlook = /^O navegador do Outlook já está enviando/;
-const esperaOutlookMs = () => Number(process.env.IGESP_OUTLOOK_ESPERA_MS || 20000);
-const tentativasOutlook = 6;
 
 // O e-mail sai da plataforma: o CPF vai parcial.
 export const mascararCpf = cpf => String(cpf).replace(/^\d{3}\.(\d{3}\.\d{3})-\d{2}$/, '***.$1-**');
@@ -189,36 +213,48 @@ export function montarMensagem({ nome, conferencia, casos, link }) {
   return { assunto, texto: montarTexto(dados), html: montarHtml(dados), trechos };
 }
 
-async function entregar(modo, destino, { assunto, texto, html, trechos }) {
+async function entregar(modo, destino, { assunto, texto, html }) {
   if (modo === 'desligado') return { ok: false, detalhe: 'Envio desligado (IGESP_EMAIL_MODO=desligado).' };
   if (modo === 'arquivo') {
     const pasta = path.resolve(process.env.IGESP_EMAIL_PASTA || 'emails-igesp');
     await mkdir(pasta, { recursive: true });
     const { message } = await nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' })
-      .sendMail({ from: process.env.NC_SMTP_FROM || 'igesp@local.test', to: destino, subject: assunto, text: texto, html });
+      .sendMail({ from: process.env.IGESP_SMTP_FROM || 'igesp@local.test', to: destino, subject: assunto, text: texto, html });
     const nome = `${new Date().toISOString().replace(/[:.]/g, '-')}-${destino.replace(/[^a-z0-9@._-]/gi, '_')}`;
     await writeFile(path.join(pasta, nome + '.eml'), message);
     await writeFile(path.join(pasta, nome + '.html'), html);
     return { ok: true, detalhe: 'Teste local: salvo em ' + nome + '.eml (prévia no navegador: .html)' };
   }
-  if (modo === 'outlook-web') {
-    // O navegador envia uma mensagem por vez (também usado pela cobrança de NC): aguarda a vez em vez de falhar.
-    for (let tentativa = 1; ; tentativa++) {
-      const detalhe = await enviarOutlook(destino, assunto, texto, { html, trechos });
-      if (ocupadoOutlook.test(detalhe) && tentativa < tentativasOutlook) {
-        await new Promise(resolve => setTimeout(resolve, esperaOutlookMs()));
-        continue;
-      }
-      return { ok: detalhe === 'Outlook confirmou o envio.', detalhe };
-    }
-  }
-  const detalhe = await enviarEmail(destino, assunto, texto, { html });
+  const detalhe = await enviarSmtp(destino, { assunto, texto, html });
   return { ok: detalhe === aceito, detalhe };
 }
 
-// Substituível nos testes; em produção é o envio do módulo do Regulatório, sem alterações.
-let enviarOutlook = enviarEmailOutlook;
-export function definirEnvioOutlookParaTeste(funcao) { enviarOutlook = funcao ?? enviarEmailOutlook; }
+// Substituível nos testes; em produção é o envio pelo Outlook do próprio IGESP (./outlook.js).
+let enviarOutlook = enviarLoteOutlook;
+export function definirEnvioOutlookParaTeste(funcao) { enviarOutlook = funcao ?? enviarLoteOutlook; }
+
+// Monta as mensagens e entrega: no Outlook Web, todas na mesma sessão do navegador; nos demais modos, uma a uma.
+async function entregarTodas(modo, destinatarios, dados) {
+  const mensagens = [];
+  for (const { nome, email } of destinatarios) {
+    try { mensagens.push({ email, mensagem: montarMensagem({ nome, ...dados }) }); }
+    catch { mensagens.push({ email, erro: 'Não foi possível gerar o e-mail.' }); }
+  }
+  if (modo === 'outlook-web') {
+    const prontas = mensagens.filter(m => m.mensagem);
+    const detalhes = prontas.length ? await enviarOutlook(prontas.map(({ email, mensagem }) => ({ destino: email, ...mensagem }))) : [];
+    prontas.forEach((m, i) => { m.detalhe = detalhes[i] ?? 'Sem resposta do envio.'; });
+    return mensagens.map(({ email, detalhe, erro: falha }) =>
+      ({ email, ok: !falha && detalhe === ENVIADO, detalhe: falha ?? detalhe }));
+  }
+  const resultado = [];
+  for (const { email, mensagem, erro: falha } of mensagens) {
+    if (falha) { resultado.push({ email, ok: false, detalhe: falha }); continue; }
+    try { resultado.push({ email, ...await entregar(modo, email, mensagem) }); }
+    catch { resultado.push({ email, ok: false, detalhe: 'Falha ao entregar o e-mail.' }); }
+  }
+  return resultado;
+}
 
 // Envia a visão geral da conferência. Retorna null se a conferência não existir ou se o pedido já foi registrado.
 export async function notificarConferencia(conferenciaId, autor, pedido = randomUUID()) {
@@ -236,13 +272,7 @@ export async function notificarConferencia(conferenciaId, autor, pedido = random
     WHERE r.conferencia_id=$1 AND c.status=ANY($2) ORDER BY r.tipo,r.nome NULLS LAST,r.cpf`, [conferencia.id, abertos]);
   const base = baseDoLink();
   const link = base ? base + '/regulatorio/igesp' : null;
-  const resultado = [];
-  for (const { nome, email } of destinatarios) {
-    let entrega;
-    try { entrega = await entregar(modo, email, montarMensagem({ nome, conferencia, casos, link })); }
-    catch { entrega = { ok: false, detalhe: 'Não foi possível gerar o e-mail.' }; }
-    resultado.push({ email, ...entrega });
-  }
+  const resultado = await entregarTodas(modo, destinatarios, { conferencia, casos, link });
   if (!resultado.length) resultado.push({ email: '—', ok: false, detalhe: 'Nenhum usuário ativo com acesso ao IGESP.' });
   await pool.query('UPDATE igesp_envios SET resultado=$2 WHERE id=$1', [pedido, JSON.stringify(resultado)]);
   await pool.query('INSERT INTO igesp_auditoria (usuario_id,acao,alvo,dados) VALUES($1,$2,$3,$4)',

@@ -280,15 +280,12 @@ async function verificarCaixa(page,remetente,{mesmaAba=false}={}){
   }
 }
 
-// html/trechos são opcionais (IGESP): o HTML é colado no editor como conteúdo formatado e a conferência
-// passa a exigir que cada trecho apareça no corpo. Sem html, o comportamento é o original (texto digitado).
-export async function enviarNoNavegador(page,{remetente,destino,assunto,texto,html,trechos}){
+export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   await page.goto(origem+'/mail/0/',{waitUntil:'domcontentloaded',timeout:tempoCaixa});
   let contaConfirmada=false;
   try{await verificarConta(page,remetente);contaConfirmada=true;}catch{validarPagina(page);}
   const url=new URL('/mail/0/deeplink/compose',origem);
-  // %20 em vez de "+": o Outlook Web não converte "+" em espaço e o assunto não conferiria.
-  url.search=`to=${encodeURIComponent(destino)}&subject=${encodeURIComponent(assunto)}`;
+  url.search=new URLSearchParams({to:destino,subject:assunto});
   await page.goto(url.href,{waitUntil:'domcontentloaded',timeout:tempo});
   validarPagina(page);
   const editor=await page.waitForSelector(corpoCampo,{visible:true,timeout:tempo}).catch(()=>null);
@@ -299,39 +296,22 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto,ht
   await page.keyboard.down('Control');
   await page.keyboard.press('A');
   await page.keyboard.up('Control');
-  if(html){
-    await page.evaluate(({html,texto})=>{
-      const dados=new DataTransfer();
-      dados.setData('text/html',html);
-      dados.setData('text/plain',texto);
-      document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dados,bubbles:true,cancelable:true}));
-    },{html,texto});
-    await new Promise(resolve=>setTimeout(resolve,1500));
-  }else{
-    await page.keyboard.type(texto);
-    await page.keyboard.press('Enter');
-  }
+  await page.keyboard.type(texto);
+  await page.keyboard.press('Enter');
 
-  const botao=await page.evaluateHandle(({assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto,trechos})=>{
+  const botao=await page.evaluateHandle(({assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto})=>{
     const assuntoEl=[...document.querySelectorAll(assuntoCampo)].find(el=>el.value===assunto&&el.getClientRects().length);
     const corpoEl=[...document.querySelectorAll(corpoCampo)].find(el=>el.getClientRects().length);
     const normalizar=txt=>String(txt||'').replace(/\s+/g,' ').trim().toLowerCase();
-    const corpoConfere=corpoEl&&(trechos?.length?trechos.every(trecho=>normalizar(corpoEl.innerText).includes(normalizar(trecho)))
-      :normalizar(corpoEl.innerText)===normalizar(texto));
-    if(!assuntoEl||!corpoConfere)return null;
+    if(!assuntoEl||!corpoEl||normalizar(corpoEl.innerText)!==normalizar(texto))return null;
     let formulario=assuntoEl.parentElement;
     while(formulario&&!formulario.contains(corpoEl))formulario=formulario.parentElement;
     const para=formulario?.querySelector(paraCampo);
     const linha=para?.parentElement;
     const expEmail=/[^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+/gi;
-    // O Outlook cola o status de presença ao nome ("offlinefulano@... <fulano@...>"): quando houver, vale o endereço entre < >.
-    const enderecosDe=valor=>{
-      const entre=[...String(valor||'').matchAll(/<([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)>/g)].map(m=>m[1]);
-      return entre.length?entre:(String(valor||'').match(expEmail)||[]);
-    };
     const enderecos=new Set([linha?.innerText,...Array.from(linha?.querySelectorAll('[aria-label],[title]')||[],el=>
       [el.getAttribute('aria-label'),el.getAttribute('title')].join(' '))]
-      .flatMap(enderecosDe).map(normalizar));
+      .flatMap(valor=>valor?.match(expEmail)||[]).map(normalizar));
     if(enderecos.size!==1||!enderecos.has(normalizar(destino)))return null;
     const copias=[...formulario.querySelectorAll('[contenteditable="true"]:is([aria-label="Cc" i],[aria-label="Bcc" i],[aria-label="Cco" i])')];
     if(copias.some(el=>el.parentElement?.innerText?.trim()||el.parentElement?.querySelector('span._Entity')))return null;
@@ -343,29 +323,22 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto,ht
       if(envios.length)return envios.length===1?envios[0]:null;
     }
     return null;
-  },{assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto,trechos:html?trechos:null});
+  },{assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto});
   const envio=botao.asElement();
   if(!envio)throw new Error('O Outlook não permitiu confirmar destinatário, conteúdo e botão Enviar. Confira a sessão no servidor.');
   validarPagina(page);
   try{
     await envio.click();
-    // Confirma pelo aviso do Outlook ou, como no Outlook pt-PT (sem aviso reconhecível), pelo fechamento da
-    // composição com este assunto, ainda dentro do Outlook (um redirecionamento para login não conta como envio).
-    await page.waitForFunction(({assuntoCampo,assunto})=>{
-      const aviso=[...document.querySelectorAll('[role="alert"], [role="status"], [aria-live]')]
-        .some(el=>/\b(message sent|mensagem enviada|mensagem foi enviada|email enviado|e-mail enviado)\b/i.test(el.innerText||''));
-      if(aviso)return true;
-      const noOutlook=['outlook.office.com','outlook.cloud.microsoft'].includes(location.host);
-      const composicaoAberta=[...document.querySelectorAll(assuntoCampo)].some(el=>el.value===assunto&&el.getClientRects().length);
-      return noOutlook&&document.readyState==='complete'&&!composicaoAberta;
-    },{timeout:tempo,polling:500},{assuntoCampo,assunto});
+    await page.waitForFunction(()=>[...document.querySelectorAll('[role="alert"], [role="status"], [aria-live]')]
+      .some(el=>/\b(message sent|mensagem enviada|email enviado|e-mail enviado)\b/i.test(el.innerText||'')),
+    {timeout:tempo});
     return 'Outlook confirmou o envio.';
   }catch{
     return 'Envio sem confirmação do Outlook. Confira Itens Enviados antes de repetir.';
   }finally{await botao.dispose().catch(()=>{});}
 }
 
-export async function enviarEmailOutlook(destino,assunto,texto,{html,trechos}={}){
+export async function enviarEmailOutlook(destino,assunto,texto){
   if(!outlookAtivo())return 'Envio pelo Outlook do servidor desativado.';
   const remetente=emailConfigurado(),perfil=perfilConfigurado();
   if(!perfilValido())return 'Configure NC_OUTLOOK_ACCOUNT e o volume em NC_OUTLOOK_PROFILE.';
@@ -377,7 +350,7 @@ export async function enviarEmailOutlook(destino,assunto,texto,{html,trechos}={}
     await mkdir(perfil,{recursive:true,mode:0o700});
     if(conexao?.estado==='conectado'&&conexao.browser?.connected){
       pagina=await conexao.browser.newPage();
-      return await enviarNoNavegador(pagina,{remetente,destino,assunto,texto,html,trechos});
+      return await enviarNoNavegador(pagina,{remetente,destino,assunto,texto});
     }
     const pareando=await access(path.join(perfil,'.pareando')).then(()=>true,()=>false);
     if(pareando)return 'O Outlook está em pareamento. Feche o Chromium no servidor antes de enviar.';
@@ -385,7 +358,7 @@ export async function enviarEmailOutlook(destino,assunto,texto,{html,trechos}={}
       throw new Error('O Chromium do Outlook não abriu. Confira o binário, a permissão do volume e se o perfil já está em uso.');
     });
     const page=await browser.newPage();
-    return await enviarNoNavegador(page,{remetente,destino,assunto,texto,html,trechos});
+    return await enviarNoNavegador(page,{remetente,destino,assunto,texto});
   }catch(erro){
     if(conexao&&/^Sessão|^A página do Outlook|^Não foi possível confirmar a caixa/.test(erro.message||'')){
       atualizar(conexao,'desconectado',erro.message);

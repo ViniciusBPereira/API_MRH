@@ -8,7 +8,7 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src ./src
 COPY --chown=node:node scripts ./scripts
 COPY --chown=node:node migrations ./migrations
-RUN mkdir -p uploads/action-plans uploads/punctual-actions automation-storage whatsapp-session outlook-session && chown -R node:node uploads automation-storage whatsapp-session outlook-session && chmod 700 whatsapp-session outlook-session
+RUN mkdir -p uploads/action-plans uploads/punctual-actions automation-storage whatsapp-session outlook-session igesp-outlook-session && chown -R node:node uploads automation-storage whatsapp-session outlook-session igesp-outlook-session && chmod 700 whatsapp-session outlook-session igesp-outlook-session
 USER node
 EXPOSE 3000
 CMD ["node","src/server.js"]
