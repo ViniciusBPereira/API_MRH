@@ -7,6 +7,7 @@ import multer from 'multer';
 import pool from '../../config/db.js';
 import { permit } from '../../platform/auth.js';
 import { comparar, cpfNormalizado, listas, nomeDoRegistro, tipos, tratarLista } from './comparar.js';
+import { notificacoes, notificarEmSegundoPlano } from './notificacoes.js';
 
 export const igesp = Router();
 const versao = '1.1';
@@ -209,6 +210,7 @@ igesp.post('/conferencias', receberPlanilhas, comArquivos(async (req, res) => {
     await auditar(client, req.user, 'conferencia_criada', id, { resumo });
   });
   res.status(201).json({ id, resumo });
+  notificarEmSegundoPlano(id, req.user);
 }));
 
 igesp.param('id', (req, res, next, id) => uuid.test(id) ? next() : erro(res, 404, 'Conferência não encontrada.'));
@@ -382,3 +384,5 @@ igesp.get('/auditoria', permissao('gesp_aprovar'), async (req, res) => {
     ORDER BY a.id DESC LIMIT 500`, [busca]);
   res.json(rows);
 });
+
+notificacoes(igesp);

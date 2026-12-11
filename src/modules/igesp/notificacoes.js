@@ -1,0 +1,279 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import nodemailer from 'nodemailer';
+import pool from '../../config/db.js';
+import { permit } from '../../platform/auth.js';
+import { baseDoLink } from '../regulatorio/links.js';
+import { enviarEmailOutlook } from '../regulatorio/outlook-web.js';
+import { enviarEmail } from '../regulatorio/smtp.js';
+import { tipos } from './comparar.js';
+
+// Ao concluir uma conferência, envia a visão geral por e-mail a todos os usuários
+// ativos com acesso ao IGESP. Roda após a resposta da importação, sem agendador.
+
+export const rotulos = { portal_sem_gesp: 'Incluir no GESP', gesp_sem_portal: 'Excluir ou verificar no GESP', situacao: 'Atualizar situação' };
+const origens = { portal_sem_gesp: 'Portal sem GESP', gesp_sem_portal: 'GESP sem Portal', situacao: 'Situação divergente' };
+// Cores por tipo: [destaque, fundo claro]
+const cores = { portal_sem_gesp: ['#2866da', '#eaf1fd'], gesp_sem_portal: ['#b42318', '#fdecea'], situacao: ['#b54708', '#fff4e5'] };
+const abertos = ['Pendente', 'Em análise'];
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const amostraPorTipo = 10;
+const aceito = 'Aceito pelo servidor de e-mail.';
+const erro = (res, status, mensagem) => res.status(status).json({ mensagem });
+const fuso = { timeZone: 'America/Sao_Paulo' };
+const dataHora = valor => new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', ...fuso }).format(new Date(valor));
+const numero = valor => Number(valor || 0).toLocaleString('pt-BR');
+const esc = valor => String(valor ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const fonte = "font-family:'Segoe UI',Arial,sans-serif;";
+
+// Usuários que enxergam a página do IGESP: acesso ao Regulatório + funcionalidade "gesp".
+const SQL_DESTINATARIOS = `SELECT nome,email FROM platform_users
+  WHERE ativo AND permissions->'regulatorio' @> '["view","gesp"]'::jsonb AND email NOT LIKE '%.invalid'
+  ORDER BY nome,email`;
+
+const ambienteLocal = () => process.env.NODE_ENV === 'development' && process.env.SERVE_FRONTEND === 'true';
+
+// arquivo: grava .eml + .html na pasta local (padrão no "npm run local"); smtp: usa NC_SMTP_*;
+// outlook-web: usa o navegador do Outlook já pareado (NC_OUTLOOK_*), um e-mail por destinatário, em texto; desligado: não envia.
+export function modoEnvio() {
+  const modo = process.env.IGESP_EMAIL_MODO;
+  if (['arquivo', 'smtp', 'outlook-web', 'desligado'].includes(modo)) return modo;
+  return ambienteLocal() ? 'arquivo' : 'smtp';
+}
+
+// Só no ambiente local: IGESP_EMAIL_TESTE substitui todos os destinatários por um único endereço de teste.
+export function destinoDeTeste() {
+  const email = (process.env.IGESP_EMAIL_TESTE || '').trim().toLowerCase();
+  return ambienteLocal() && /^[^\s@<>,;"']+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/.test(email) ? email : null;
+}
+
+async function listarDestinatarios() {
+  const teste = destinoDeTeste();
+  if (teste) return [{ nome: 'Teste local', email: teste }];
+  return (await pool.query(SQL_DESTINATARIOS)).rows;
+}
+
+const ocupadoOutlook = /^O navegador do Outlook já está enviando/;
+const esperaOutlookMs = () => Number(process.env.IGESP_OUTLOOK_ESPERA_MS || 20000);
+const tentativasOutlook = 6;
+
+// O e-mail sai da plataforma: o CPF vai parcial.
+export const mascararCpf = cpf => String(cpf).replace(/^\d{3}\.(\d{3}\.\d{3})-\d{2}$/, '***.$1-**');
+
+function porTipo(casos) {
+  return tipos.map(tipo => ({ tipo, casos: casos.filter(c => c.tipo === tipo) }));
+}
+
+function montarTexto({ nome, conferencia, casos, link, arquivos }) {
+  const resumo = conferencia.resumo ?? {};
+  const linhas = [
+    `Olá${nome ? ', ' + nome : ''}.`, '',
+    `Uma nova conferência do IGESP foi concluída em ${dataHora(conferencia.criada_em)}, processada por ${conferencia.usuario}.`,
+    `${numero(casos.length)} pendência(s) aguardam validação.`, '',
+    `Vigilantes no Portal: ${numero(resumo.portal)} | Pessoas no GESP: ${numero(resumo.gesp)}`,
+  ];
+  for (const { tipo, casos: doTipo } of porTipo(casos)) {
+    linhas.push('', `${rotulos[tipo].toUpperCase()} (${origens[tipo]}): ${numero(doTipo.length)} pendente(s)`);
+    for (const caso of doTipo.slice(0, amostraPorTipo)) {
+      // "›" em vez de "- ": o editor do Outlook Web converte "- " em lista e alteraria o texto conferido antes do envio.
+      linhas.push(`  › ${caso.nome || 'Sem nome no arquivo'} · CPF ${mascararCpf(caso.cpf)} · ${caso.classificacao || '—'}`);
+    }
+    if (doTipo.length > amostraPorTipo) linhas.push(`  … e mais ${numero(doTipo.length - amostraPorTipo)} na plataforma.`);
+  }
+  linhas.push('', link ? `Abrir pendências no IGESP: ${link}` : 'Acesse Regulatório › IGESP › Pendências na plataforma.');
+  if (arquivos) linhas.push('', `Arquivos da conferência: ${arquivos}`);
+  linhas.push('', rodape);
+  return linhas.join('\n');
+}
+
+function cartao(rotulo, valor, cor, fundo, legenda = '') {
+  return `<td width="33%" valign="top" style="padding:6px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${fundo};border-left:4px solid ${cor};border-radius:6px;">
+      <tr><td style="padding:12px 14px;${fonte}">
+        <div style="font-size:12px;color:#485f79;">${esc(rotulo)}</div>
+        <div style="font-size:24px;font-weight:700;color:${cor};line-height:1.3;">${esc(valor)}</div>
+        ${legenda ? `<div style="font-size:12px;color:#485f79;">${esc(legenda)}</div>` : ''}
+      </td></tr>
+    </table>
+  </td>`;
+}
+
+function secaoTipo(tipo, doTipo, link) {
+  if (!doTipo.length) return '';
+  const [cor, fundo] = cores[tipo];
+  const linhas = doTipo.slice(0, amostraPorTipo).map((caso, i) => `<tr style="background:${i % 2 ? '#f8fafc' : '#ffffff'};">
+      <td style="padding:8px 10px;border-bottom:1px solid #edf1f6;${fonte}font-size:13px;color:#1f2d3d;">${esc(caso.nome || 'Sem nome no arquivo')}</td>
+      <td style="padding:8px 10px;border-bottom:1px solid #edf1f6;${fonte}font-size:13px;color:#485f79;white-space:nowrap;">${esc(mascararCpf(caso.cpf))}</td>
+      <td style="padding:8px 10px;border-bottom:1px solid #edf1f6;${fonte}font-size:12px;color:#485f79;">${esc(caso.classificacao || '—')}</td>
+    </tr>`).join('');
+  const restante = doTipo.length - amostraPorTipo;
+  return `<tr><td style="padding:18px 24px 0;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e3e9f1;border-radius:6px;">
+      <tr><td colspan="3" style="background:${fundo};padding:10px 12px;border-bottom:1px solid #e3e9f1;${fonte}">
+        <span style="display:inline-block;background:${cor};color:#ffffff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:10px;">${numero(doTipo.length)}</span>
+        <strong style="font-size:14px;color:#1f2d3d;margin-left:6px;">${esc(rotulos[tipo])}</strong>
+        <span style="font-size:12px;color:#485f79;"> · ${esc(origens[tipo])}</span>
+      </td></tr>
+      <tr style="background:#f3f5f8;">
+        <th align="left" style="padding:6px 10px;${fonte}font-size:11px;color:#485f79;text-transform:uppercase;">Colaborador</th>
+        <th align="left" style="padding:6px 10px;${fonte}font-size:11px;color:#485f79;text-transform:uppercase;">CPF</th>
+        <th align="left" style="padding:6px 10px;${fonte}font-size:11px;color:#485f79;text-transform:uppercase;">Classificação</th>
+      </tr>
+      ${linhas}
+      ${restante > 0 ? `<tr><td colspan="3" style="padding:8px 10px;${fonte}font-size:12px;color:#485f79;">
+        + ${numero(restante)} pendência(s) deste tipo ${link ? `<a href="${esc(link)}" style="color:${cor};">na plataforma</a>` : 'na plataforma'}
+      </td></tr>` : ''}
+    </table>
+  </td></tr>`;
+}
+
+const rodape = 'Mensagem automática da Plataforma de Qualidade. Não responda este e-mail.';
+const textoDestaque = total => total ? `${numero(total)} pendência${total === 1 ? '' : 's'} aguardando validação`
+  : 'Nenhuma pendência aberta nesta conferência';
+
+function montarHtml({ nome, conferencia, casos, link, arquivos, assunto }) {
+  const resumo = conferencia.resumo ?? {};
+  const grupos = porTipo(casos);
+  const total = casos.length;
+  const destaque = total ? ['#b54708', '#fff4e5', textoDestaque(total)] : ['#17663d', '#ecf9f2', textoDestaque(total)];
+  return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(assunto)}</title></head>
+<body style="margin:0;padding:0;background:#f3f5f8;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f5f8;"><tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#ffffff;border:1px solid #d8e2ef;border-radius:8px;">
+  <!-- Cabeçalho claro com faixa escura: o Outlook Web descarta a cor do texto ao colar, então o texto precisa ser legível em preto. -->
+  <tr><td style="background:#eef3fa;border-top:6px solid #172437;border-bottom:1px solid #d8e2ef;padding:18px 24px;border-radius:8px 8px 0 0;${fonte}">
+    <div style="font-size:11px;letter-spacing:2px;color:#485f79;font-weight:700;">REGULATÓRIO · IGESP</div>
+    <div style="font-size:22px;color:#172437;font-weight:700;margin-top:4px;">Conferência concluída</div>
+    <div style="font-size:13px;color:#485f79;margin-top:4px;">${esc(dataHora(conferencia.criada_em))} · processada por ${esc(conferencia.usuario)}</div>
+  </td></tr>
+  <tr><td style="padding:20px 24px 0;${fonte}font-size:15px;color:#1f2d3d;">Olá${nome ? ', <strong>' + esc(nome) + '</strong>' : ''}.<br>
+    Uma nova conferência entre o Portal GPS e o GESP foi processada. Confira o resumo abaixo.</td></tr>
+  <tr><td style="padding:16px 24px 0;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${destaque[1]};border:1px solid ${destaque[0]};border-radius:6px;">
+      <tr><td align="center" style="padding:14px;${fonte}font-size:18px;font-weight:700;color:${destaque[0]};">${esc(destaque[2])}</td></tr>
+    </table>
+  </td></tr>
+  <tr><td style="padding:12px 18px 0;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+      ${cartao('Vigilantes no Portal', numero(resumo.portal), '#1f2d3d', '#f3f5f8')}
+      ${cartao('Pessoas no GESP', numero(resumo.gesp), '#1f2d3d', '#f3f5f8')}
+      <td width="33%"></td>
+    </tr><tr>
+      ${grupos.map(({ tipo, casos: doTipo }) => cartao(rotulos[tipo], numero(doTipo.length), cores[tipo][0], cores[tipo][1], origens[tipo])).join('')}
+    </tr></table>
+  </td></tr>
+  ${link ? `<tr><td align="center" style="padding:20px 24px 4px;">
+    <table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="background:#2866da;border-radius:6px;">
+      <a href="${esc(link)}" style="display:inline-block;padding:12px 26px;${fonte}font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;">Abrir pendências no IGESP</a>
+    </td></tr></table>
+  </td></tr>` : `<tr><td style="padding:16px 24px 0;${fonte}font-size:14px;color:#1f2d3d;">Acesse <strong>Regulatório › IGESP › Pendências</strong> na plataforma.</td></tr>`}
+  ${total ? `<tr><td style="padding:16px 24px 0;${fonte}font-size:13px;color:#485f79;">Exemplos de pendências (até ${amostraPorTipo} por tipo). A lista completa e o registro das tratativas ficam na plataforma.</td></tr>` : ''}
+  ${grupos.map(({ tipo, casos: doTipo }) => secaoTipo(tipo, doTipo, link)).join('')}
+  <tr><td style="padding:22px 24px;${fonte}font-size:12px;color:#7b8aa0;border-top:1px solid #edf1f6;">
+    ${arquivos ? `Arquivos: ${esc(arquivos)}<br>` : ''}
+    ${esc(rodape)}
+  </td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
+}
+
+export function montarMensagem({ nome, conferencia, casos, link }) {
+  const arquivos = Object.values(conferencia.arquivos ?? {}).join(', ');
+  const data = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', ...fuso }).format(new Date(conferencia.criada_em));
+  const assunto = `IGESP · Conferência de ${data} concluída · ${casos.length} pendência(s) para validação`;
+  const dados = { nome, conferencia, casos, link, arquivos, assunto };
+  // Trechos que o envio pelo Outlook Web confere no corpo antes de clicar em Enviar (início, destaque e rodapé).
+  const trechos = ['Conferência concluída', textoDestaque(casos.length), rodape];
+  return { assunto, texto: montarTexto(dados), html: montarHtml(dados), trechos };
+}
+
+async function entregar(modo, destino, { assunto, texto, html, trechos }) {
+  if (modo === 'desligado') return { ok: false, detalhe: 'Envio desligado (IGESP_EMAIL_MODO=desligado).' };
+  if (modo === 'arquivo') {
+    const pasta = path.resolve(process.env.IGESP_EMAIL_PASTA || 'emails-igesp');
+    await mkdir(pasta, { recursive: true });
+    const { message } = await nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' })
+      .sendMail({ from: process.env.NC_SMTP_FROM || 'igesp@local.test', to: destino, subject: assunto, text: texto, html });
+    const nome = `${new Date().toISOString().replace(/[:.]/g, '-')}-${destino.replace(/[^a-z0-9@._-]/gi, '_')}`;
+    await writeFile(path.join(pasta, nome + '.eml'), message);
+    await writeFile(path.join(pasta, nome + '.html'), html);
+    return { ok: true, detalhe: 'Teste local: salvo em ' + nome + '.eml (prévia no navegador: .html)' };
+  }
+  if (modo === 'outlook-web') {
+    // O navegador envia uma mensagem por vez (também usado pela cobrança de NC): aguarda a vez em vez de falhar.
+    for (let tentativa = 1; ; tentativa++) {
+      const detalhe = await enviarOutlook(destino, assunto, texto, { html, trechos });
+      if (ocupadoOutlook.test(detalhe) && tentativa < tentativasOutlook) {
+        await new Promise(resolve => setTimeout(resolve, esperaOutlookMs()));
+        continue;
+      }
+      return { ok: detalhe === 'Outlook confirmou o envio.', detalhe };
+    }
+  }
+  const detalhe = await enviarEmail(destino, assunto, texto, { html });
+  return { ok: detalhe === aceito, detalhe };
+}
+
+// Substituível nos testes; em produção é o envio do módulo do Regulatório, sem alterações.
+let enviarOutlook = enviarEmailOutlook;
+export function definirEnvioOutlookParaTeste(funcao) { enviarOutlook = funcao ?? enviarEmailOutlook; }
+
+// Envia a visão geral da conferência. Retorna null se a conferência não existir ou se o pedido já foi registrado.
+export async function notificarConferencia(conferenciaId, autor, pedido = randomUUID()) {
+  const { rows: [conferencia] } = await pool.query(`SELECT c.id,c.criada_em,c.arquivos,c.resumo,u.nome AS usuario
+    FROM igesp_conferencias c JOIN platform_users u ON u.id=c.usuario_id
+    WHERE c.id=$1 AND c.arquivada_em IS NULL`, [conferenciaId]);
+  if (!conferencia) return null;
+  const modo = modoEnvio();
+  const registrado = await pool.query(`INSERT INTO igesp_envios(id,conferencia_id,usuario_id,modo)
+    VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING RETURNING id`, [pedido, conferencia.id, autor.id, modo]);
+  if (!registrado.rowCount) return null;
+  const destinatarios = await listarDestinatarios();
+  const { rows: casos } = await pool.query(`SELECT r.tipo,r.cpf,r.nome,r.classificacao,c.status
+    FROM igesp_conferencia_casos r JOIN igesp_casos c USING(tipo,cpf)
+    WHERE r.conferencia_id=$1 AND c.status=ANY($2) ORDER BY r.tipo,r.nome NULLS LAST,r.cpf`, [conferencia.id, abertos]);
+  const base = baseDoLink();
+  const link = base ? base + '/regulatorio/igesp' : null;
+  const resultado = [];
+  for (const { nome, email } of destinatarios) {
+    let entrega;
+    try { entrega = await entregar(modo, email, montarMensagem({ nome, conferencia, casos, link })); }
+    catch { entrega = { ok: false, detalhe: 'Não foi possível gerar o e-mail.' }; }
+    resultado.push({ email, ...entrega });
+  }
+  if (!resultado.length) resultado.push({ email: '—', ok: false, detalhe: 'Nenhum usuário ativo com acesso ao IGESP.' });
+  await pool.query('UPDATE igesp_envios SET resultado=$2 WHERE id=$1', [pedido, JSON.stringify(resultado)]);
+  await pool.query('INSERT INTO igesp_auditoria (usuario_id,acao,alvo,dados) VALUES($1,$2,$3,$4)',
+    [autor.id, 'notificacao_enviada', conferencia.id, { modo, pendencias: casos.length, destinatarios: resultado.map(({ email, ok }) => ({ email, ok })) }]);
+  return { modo, resultado };
+}
+
+// Disparo após a importação: a resposta ao usuário não espera os e-mails.
+export function notificarEmSegundoPlano(conferenciaId, autor) {
+  notificarConferencia(conferenciaId, autor).catch(e => console.error('[IGESP] Notificação por e-mail:', e.code || e.name));
+}
+
+// Registrar depois do aceite do termo e do igesp.param('id') em routes.js.
+export function notificacoes(router) {
+  router.get('/destinatarios', async (_req, res) => {
+    res.json({ modo: modoEnvio(), teste: Boolean(destinoDeTeste()), destinatarios: await listarDestinatarios() });
+  });
+
+  router.get('/conferencias/:id/envios', async (req, res) => {
+    const { rows } = await pool.query(`SELECT e.id,e.criado_em,e.modo,e.resultado,u.nome AS usuario
+      FROM igesp_envios e JOIN platform_users u ON u.id=e.usuario_id
+      WHERE e.conferencia_id=$1 ORDER BY e.criado_em DESC LIMIT 50`, [req.params.id]);
+    res.json(rows);
+  });
+
+  // Reenvio manual, para quando o envio automático falhar.
+  router.post('/conferencias/:id/notificar', permit('regulatorio', 'gesp_gerenciar'), async (req, res) => {
+    const pedido = req.body?.pedido;
+    if (typeof pedido !== 'string' || !uuid.test(pedido)) return erro(res, 400, 'Pedido de envio inválido. Recarregue a página.');
+    const envio = await notificarConferencia(req.params.id, req.user, pedido);
+    if (!envio) return erro(res, 409, 'Conferência não encontrada ou envio já registrado. Confira o histórico.');
+    res.json(envio);
+  });
+}

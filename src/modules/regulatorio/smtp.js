@@ -1,6 +1,6 @@
 import nodemailer from 'nodemailer';
 
-export async function enviarEmail(destino,assunto,texto,{oauth,usuario}={}){
+export async function enviarEmail(destino,assunto,texto,{oauth,usuario,html}={}){
   const host=oauth?'smtp.office365.com':process.env.NC_SMTP_HOST;
   const from=oauth?usuario:process.env.NC_SMTP_FROM;
   if(!host||!from)return 'E-mail do Regulatório ainda não configurado.';
@@ -11,7 +11,7 @@ export async function enviarEmail(destino,assunto,texto,{oauth,usuario}={}){
   const mail=nodemailer.createTransport({host,port,secure:port===465,requireTLS:port!==465,
     auth,connectionTimeout:10000,socketTimeout:20000});
   try{
-    const entrega=await mail.sendMail({from,to:destino,subject:assunto,text:texto});
+    const entrega=await mail.sendMail({from,to:destino,subject:assunto,text:texto,...(html?{html}:{})});
     return entrega.accepted.length?'Aceito pelo servidor de e-mail.':'O servidor de e-mail recusou o destinatário.';
   }catch(erro){
     if(erro.code==='EAUTH'){

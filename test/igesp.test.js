@@ -40,6 +40,7 @@ test('workflow com login da plataforma, termo, comparação, aprovação e audit
   const db = await setupDatabase();
   t.after(() => db.close());
   await db.exec(await readFile(new URL('../migrations/018-reg-igesp.sql', import.meta.url), 'utf8'));
+  await db.exec(await readFile(new URL('../migrations/019-igesp-notificacoes.sql', import.meta.url), 'utf8'));
   const { default: app } = await import('../src/app.js');
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));

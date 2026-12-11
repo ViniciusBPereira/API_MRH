@@ -18,6 +18,7 @@ const migrations = [
   '015-reg-links-auditoria',
   '016-reg-avisos-whatsapp',
   '018-reg-igesp',
+  '019-igesp-notificacoes',
 ];
 
 export async function migrate(pool) {
