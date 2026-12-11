@@ -1,4 +1,4 @@
-import { access, mkdir } from 'node:fs/promises';
+import { access, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 // Envio da visão geral do IGESP pelo Outlook Web, independente do envio da Tratativa NC:
@@ -182,6 +182,10 @@ async function enviarLote(mensagens) {
   if (await access(path.join(config.perfil, '.pareando')).then(() => true, () => false)) {
     return mensagens.map(() => 'O Outlook do IGESP está em pareamento. Feche o navegador do pareamento e reenvie.');
   }
+  // Travas deixadas por um Chromium encerrado à força (ou por um contêiner antigo, após redeploy) fariam o
+  // perfil parecer "em uso". Sem pareamento em andamento, só este módulo usa o perfil, e a fila garante um por vez.
+  await Promise.all(['SingletonLock', 'SingletonSocket', 'SingletonCookie']
+    .map(nome => rm(path.join(config.perfil, nome), { force: true }).catch(() => {})));
   let browser;
   try { browser = await abrirNavegador(config); }
   catch { return mensagens.map(() => 'O navegador do Outlook do IGESP não abriu. Confira IGESP_OUTLOOK_CHROMIUM e se o perfil está em uso.'); }

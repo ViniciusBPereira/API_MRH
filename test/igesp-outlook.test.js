@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer';
@@ -31,9 +31,14 @@ test('lote do Outlook do IGESP exige configuração própria e respeita o paream
   assert.match(problemaDeConfiguracao(), /IGESP_OUTLOOK_PROFILE/);
   process.env.IGESP_OUTLOOK_PROFILE = perfil;
   assert.equal(problemaDeConfiguracao(), null);
+  // Travas de um Chromium antigo são removidas antes de abrir o navegador.
+  for (const nome of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) await writeFile(path.join(perfil, nome), 'antigo');
+  assert.match((await enviarLoteOutlook([mensagem]))[0], /não abriu/);
+  assert.equal(abriu.mock.callCount(), 1);
+  assert.deepEqual((await readdir(perfil)).filter(nome => nome.startsWith('Singleton')), []);
   await mkdir(path.join(perfil, '.pareando'));
   assert.match((await enviarLoteOutlook([mensagem]))[0], /em pareamento/);
-  assert.equal(abriu.mock.callCount(), 0);
+  assert.equal(abriu.mock.callCount(), 1);
   if (antes.NC_OUTLOOK_ACCOUNT === undefined) delete process.env.NC_OUTLOOK_ACCOUNT; else process.env.NC_OUTLOOK_ACCOUNT = antes.NC_OUTLOOK_ACCOUNT;
 });
 
