@@ -1,7 +1,7 @@
 import { access, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-// Envio da visão geral do IGESP pelo Outlook Web, independente do envio da Tratativa NC:
+// Envio da visão geral do GESP pelo Outlook Web, independente do envio da Tratativa NC:
 // conta, perfil do navegador, variáveis (IGESP_OUTLOOK_*) e fila próprios. Nada aqui é usado pela NC.
 
 const origem = 'https://outlook.office.com';
@@ -31,7 +31,7 @@ class ErroSessao extends Error {}
 
 function validarPagina(page) {
   const host = new URL(page.url()).host;
-  if (!hostsOutlook.includes(host)) throw new ErroSessao('A sessão do Outlook do IGESP expirou ou pede login/MFA. Refaça o pareamento (scripts/OUTLOOK-IGESP.md).');
+  if (!hostsOutlook.includes(host)) throw new ErroSessao('A sessão do Outlook do GESP expirou ou pede login/MFA. Refaça o pareamento (scripts/OUTLOOK-IGESP.md).');
 }
 
 async function clicarRotulo(page, rotulos, alternancia = []) {
@@ -83,7 +83,7 @@ export async function conferirRemetente(page, conta) {
     await clicarRotulo(page, mostrar, ['de', 'from']);
   }
   const ok = await page.waitForFunction(conferir, { timeout: 4000 }, corpoCampo, conta).catch(() => null);
-  if (!ok) throw new ErroSessao('Não foi possível confirmar que o e-mail sairia de ' + conta + '. Confira a conta no pareamento do IGESP.');
+  if (!ok) throw new ErroSessao('Não foi possível confirmar que o e-mail sairia de ' + conta + '. Confira a conta no pareamento do GESP.');
   await ok.dispose();
 }
 
@@ -180,7 +180,7 @@ async function enviarLote(mensagens) {
   if (problema) return mensagens.map(() => problema);
   await mkdir(config.perfil, { recursive: true, mode: 0o700 });
   if (await access(path.join(config.perfil, '.pareando')).then(() => true, () => false)) {
-    return mensagens.map(() => 'O Outlook do IGESP está em pareamento. Feche o navegador do pareamento e reenvie.');
+    return mensagens.map(() => 'O Outlook do GESP está em pareamento. Feche o navegador do pareamento e reenvie.');
   }
   // Travas deixadas por um Chromium encerrado à força (ou por um contêiner antigo, após redeploy) fariam o
   // perfil parecer "em uso". Sem pareamento em andamento, só este módulo usa o perfil, e a fila garante um por vez.
@@ -188,7 +188,7 @@ async function enviarLote(mensagens) {
     .map(nome => rm(path.join(config.perfil, nome), { force: true }).catch(() => {})));
   let browser;
   try { browser = await abrirNavegador(config); }
-  catch { return mensagens.map(() => 'O navegador do Outlook do IGESP não abriu. Confira IGESP_OUTLOOK_CHROMIUM e se o perfil está em uso.'); }
+  catch { return mensagens.map(() => 'O navegador do Outlook do GESP não abriu. Confira IGESP_OUTLOOK_CHROMIUM e se o perfil está em uso.'); }
   const resultados = [];
   try {
     for (const mensagem of mensagens) {

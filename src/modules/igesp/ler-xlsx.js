@@ -28,11 +28,11 @@ function abrirEntradas(zip) {
 
 async function lerXml(zip, entrada, maximo, handlers) {
   if (!entrada) throw new Error('A planilha está incompleta.');
-  if (entrada.uncompressedSize > maximo) throw new Error('O conteúdo descompactado da planilha excede o limite do IGESP.');
+  if (entrada.uncompressedSize > maximo) throw new Error('O conteúdo descompactado da planilha excede o limite do GESP.');
   const stream = await promisify(zip.openReadStream.bind(zip))(entrada);
   const parser = new SaxesParser();
   for (const [evento, handler] of Object.entries(handlers)) parser.on(evento, handler);
-  parser.on('doctype', () => { throw new Error('A planilha contém XML não aceito pelo IGESP.'); });
+  parser.on('doctype', () => { throw new Error('A planilha contém XML não aceito pelo GESP.'); });
   const decoder = new StringDecoder('utf8');
   for await (const parte of stream) parser.write(decoder.write(parte));
   parser.write(decoder.end()).close();
@@ -114,7 +114,7 @@ export async function lerXlsx(caminho, documentos) {
       opentag({ name, attributes }) {
         if (name === 'row') {
           linha = [];
-          if (++contagem > (efetivos ? 600001 : 100001)) throw new Error('O arquivo excede o limite de linhas do IGESP.');
+          if (++contagem > (efetivos ? 600001 : 100001)) throw new Error('O arquivo excede o limite de linhas do GESP.');
         } else if (name === 'c') {
           posicao = (efetivos && cabecalho &&
             !attributes.r?.startsWith(letraCpf) && !attributes.r?.startsWith(letraDemissao))

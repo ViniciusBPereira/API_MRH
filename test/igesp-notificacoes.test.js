@@ -147,7 +147,7 @@ test('conferência concluída envia a visão geral a todos com acesso ao IGESP',
   const antes = esperar(await chamar('/conferencias/' + id + '/envios', leitor), 200).length;
   const pronta = esperar(await chamar('/conferencias/' + id + '/mensagem', leitor, 'POST', {}), 200);
   assert.deepEqual(pronta.destinatarios, ['gestor@example.test', 'leitor@example.test']);
-  assert.match(pronta.assunto, /^IGESP · Conferência de/);
+  assert.match(pronta.assunto, /^GESP · Conferência de/);
   assert.match(pronta.html, /Olá, <strong>equipe<\/strong>/);
   assert.doesNotMatch(pronta.html, /000\.000\.000-20/);
   const [manual] = esperar(await chamar('/conferencias/' + id + '/envios', leitor), 200);

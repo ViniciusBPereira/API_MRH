@@ -10,7 +10,7 @@ import { ENVIADO, enviarLoteOutlook } from './outlook.js';
 // Independente da Tratativa NC: usa apenas variáveis IGESP_* e módulos desta pasta.
 
 // Ao concluir uma conferência, envia a visão geral por e-mail a todos os usuários
-// ativos com acesso ao IGESP. Roda após a resposta da importação, sem agendador.
+// ativos com acesso ao GESP. Roda após a resposta da importação, sem agendador.
 
 export const rotulos = { portal_sem_gesp: 'Incluir no GESP', gesp_sem_portal: 'Excluir ou verificar no GESP', situacao: 'Atualizar situação' };
 const origens = { portal_sem_gesp: 'Portal sem GESP', gesp_sem_portal: 'GESP sem Portal', situacao: 'Situação divergente' };
@@ -27,7 +27,7 @@ const numero = valor => Number(valor || 0).toLocaleString('pt-BR');
 const esc = valor => String(valor ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const fonte = "font-family:'Segoe UI',Arial,sans-serif;";
 
-// Usuários que enxergam a página do IGESP: acesso ao Regulatório + funcionalidade "gesp".
+// Usuários que enxergam a página do GESP: acesso ao Regulatório + funcionalidade "gesp".
 const SQL_DESTINATARIOS = `SELECT nome,email FROM platform_users
   WHERE ativo AND permissions->'regulatorio' @> '["view","gesp"]'::jsonb AND email NOT LIKE '%.invalid'
   ORDER BY nome,email`;
@@ -35,7 +35,7 @@ const SQL_DESTINATARIOS = `SELECT nome,email FROM platform_users
 const ambienteLocal = () => process.env.NODE_ENV === 'development' && process.env.SERVE_FRONTEND === 'true';
 
 // arquivo: grava .eml + .html na pasta local (padrão no "npm run local"); smtp: usa IGESP_SMTP_*;
-// outlook-web: navegador do Outlook pareado só para o IGESP (IGESP_OUTLOOK_*), um e-mail por destinatário;
+// outlook-web: navegador do Outlook pareado só para o GESP (IGESP_OUTLOOK_*), um e-mail por destinatário;
 // desligado: não envia (padrão no servidor enquanto IGESP_EMAIL_MODO não for definido).
 export function modoEnvio() {
   const modo = process.env.IGESP_EMAIL_MODO;
@@ -64,7 +64,7 @@ async function enviarSmtp(destino, { assunto, texto, html }) {
     return entrega.accepted.length ? aceito : 'O servidor de e-mail recusou o destinatário.';
   } catch (e) {
     if (e.code === 'EAUTH') return 'O SMTP recusou a autenticação. Confira IGESP_SMTP_USER e IGESP_SMTP_PASS.';
-    if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'EDNS'].includes(e.code)) return 'Não foi possível conectar ao SMTP do IGESP.';
+    if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'EDNS'].includes(e.code)) return 'Não foi possível conectar ao SMTP do GESP.';
     return 'Falha no envio por SMTP.';
   }
 }
@@ -93,7 +93,7 @@ function montarTexto({ nome, conferencia, casos, link, arquivos }) {
   const resumo = conferencia.resumo ?? {};
   const linhas = [
     `Olá${nome ? ', ' + nome : ''}.`, '',
-    `Uma nova conferência do IGESP foi concluída em ${dataHora(conferencia.criada_em)}, processada por ${conferencia.usuario}.`,
+    `Uma nova conferência do GESP foi concluída em ${dataHora(conferencia.criada_em)}, processada por ${conferencia.usuario}.`,
     `${numero(casos.length)} pendência(s) aguardam validação.`, '',
     `Vigilantes no Portal: ${numero(resumo.portal)} | Pessoas no GESP: ${numero(resumo.gesp)}`,
   ];
@@ -105,7 +105,7 @@ function montarTexto({ nome, conferencia, casos, link, arquivos }) {
     }
     if (doTipo.length > amostraPorTipo) linhas.push(`  … e mais ${numero(doTipo.length - amostraPorTipo)} na plataforma.`);
   }
-  linhas.push('', link ? `Abrir pendências no IGESP: ${link}` : 'Acesse Regulatório › IGESP › Pendências na plataforma.');
+  linhas.push('', link ? `Abrir pendências no GESP: ${link}` : 'Acesse Regulatório › GESP › Pendências na plataforma.');
   if (arquivos) linhas.push('', `Arquivos da conferência: ${arquivos}`);
   linhas.push('', rodape);
   return linhas.join('\n');
@@ -167,7 +167,7 @@ function montarHtml({ nome, conferencia, casos, link, arquivos, assunto }) {
 <table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#ffffff;border:1px solid #d8e2ef;border-radius:8px;">
   <!-- Cabeçalho claro com faixa escura: o Outlook Web descarta a cor do texto ao colar, então o texto precisa ser legível em preto. -->
   <tr><td style="background:#eef3fa;border-top:6px solid #172437;border-bottom:1px solid #d8e2ef;padding:18px 24px;border-radius:8px 8px 0 0;${fonte}">
-    <div style="font-size:11px;letter-spacing:2px;color:#485f79;font-weight:700;">REGULATÓRIO · IGESP</div>
+    <div style="font-size:11px;letter-spacing:2px;color:#485f79;font-weight:700;">REGULATÓRIO · GESP</div>
     <div style="font-size:22px;color:#172437;font-weight:700;margin-top:4px;">Conferência concluída</div>
     <div style="font-size:13px;color:#485f79;margin-top:4px;">${esc(dataHora(conferencia.criada_em))} · processada por ${esc(conferencia.usuario)}</div>
   </td></tr>
@@ -189,9 +189,9 @@ function montarHtml({ nome, conferencia, casos, link, arquivos, assunto }) {
   </td></tr>
   ${link ? `<tr><td align="center" style="padding:20px 24px 4px;">
     <table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="background:#2866da;border-radius:6px;">
-      <a href="${esc(link)}" style="display:inline-block;padding:12px 26px;${fonte}font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;">Abrir pendências no IGESP</a>
+      <a href="${esc(link)}" style="display:inline-block;padding:12px 26px;${fonte}font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;">Abrir pendências no GESP</a>
     </td></tr></table>
-  </td></tr>` : `<tr><td style="padding:16px 24px 0;${fonte}font-size:14px;color:#1f2d3d;">Acesse <strong>Regulatório › IGESP › Pendências</strong> na plataforma.</td></tr>`}
+  </td></tr>` : `<tr><td style="padding:16px 24px 0;${fonte}font-size:14px;color:#1f2d3d;">Acesse <strong>Regulatório › GESP › Pendências</strong> na plataforma.</td></tr>`}
   ${total ? `<tr><td style="padding:16px 24px 0;${fonte}font-size:13px;color:#485f79;">Exemplos de pendências (até ${amostraPorTipo} por tipo). A lista completa e o registro das tratativas ficam na plataforma.</td></tr>` : ''}
   ${grupos.map(({ tipo, casos: doTipo }) => secaoTipo(tipo, doTipo, link)).join('')}
   <tr><td style="padding:22px 24px;${fonte}font-size:12px;color:#7b8aa0;border-top:1px solid #edf1f6;">
@@ -206,7 +206,7 @@ function montarHtml({ nome, conferencia, casos, link, arquivos, assunto }) {
 export function montarMensagem({ nome, conferencia, casos, link }) {
   const arquivos = Object.values(conferencia.arquivos ?? {}).join(', ');
   const data = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', ...fuso }).format(new Date(conferencia.criada_em));
-  const assunto = `IGESP · Conferência de ${data} concluída · ${casos.length} pendência(s) para validação`;
+  const assunto = `GESP · Conferência de ${data} concluída · ${casos.length} pendência(s) para validação`;
   const dados = { nome, conferencia, casos, link, arquivos, assunto };
   // Trechos que o envio pelo Outlook Web confere no corpo antes de clicar em Enviar (início, destaque e rodapé).
   const trechos = ['Conferência concluída', textoDestaque(casos.length), rodape];
@@ -229,7 +229,7 @@ async function entregar(modo, destino, { assunto, texto, html }) {
   return { ok: detalhe === aceito, detalhe };
 }
 
-// Substituível nos testes; em produção é o envio pelo Outlook do próprio IGESP (./outlook.js).
+// Substituível nos testes; em produção é o envio pelo Outlook do próprio GESP (./outlook.js).
 let enviarOutlook = enviarLoteOutlook;
 export function definirEnvioOutlookParaTeste(funcao) { enviarOutlook = funcao ?? enviarLoteOutlook; }
 
@@ -305,7 +305,7 @@ export async function notificarConferencia(conferenciaId, autor, pedido = random
   const casos = await casosAbertos(conferencia.id);
   const link = linkDaPlataforma();
   const resultado = await entregarTodas(modo, destinatarios, { conferencia, casos, link });
-  if (!resultado.length) resultado.push({ email: '—', ok: false, detalhe: 'Nenhum usuário ativo com acesso ao IGESP.' });
+  if (!resultado.length) resultado.push({ email: '—', ok: false, detalhe: 'Nenhum usuário ativo com acesso ao GESP.' });
   await pool.query('UPDATE igesp_envios SET resultado=$2 WHERE id=$1', [pedido, JSON.stringify(resultado)]);
   await pool.query('INSERT INTO igesp_auditoria (usuario_id,acao,alvo,dados) VALUES($1,$2,$3,$4)',
     [autor.id, 'notificacao_enviada', conferencia.id, { modo, pendencias: casos.length, destinatarios: resultado.map(({ email, ok }) => ({ email, ok })) }]);
@@ -316,7 +316,7 @@ export async function notificarConferencia(conferenciaId, autor, pedido = random
 // Com o envio automático desligado, não registra nada: o envio fica com o botão do Outlook do usuário.
 export function notificarEmSegundoPlano(conferenciaId, autor) {
   if (modoEnvio() === 'desligado') return;
-  notificarConferencia(conferenciaId, autor).catch(e => console.error('[IGESP] Notificação por e-mail:', e.code || e.name));
+  notificarConferencia(conferenciaId, autor).catch(e => console.error('[GESP] Notificação por e-mail:', e.code || e.name));
 }
 
 // Registrar depois do aceite do termo e do igesp.param('id') em routes.js.
@@ -332,11 +332,11 @@ export function notificacoes(router) {
     res.json(rows);
   });
 
-  // Mensagem pronta para o usuário enviar pelo próprio Outlook (qualquer pessoa com acesso ao IGESP).
+  // Mensagem pronta para o usuário enviar pelo próprio Outlook (qualquer pessoa com acesso ao GESP).
   router.post('/conferencias/:id/mensagem', async (req, res) => {
     const mensagem = await prepararMensagem(req.params.id, req.user);
     if (!mensagem) return erro(res, 404, 'Conferência não encontrada.');
-    if (!mensagem.destinatarios.length) return erro(res, 409, 'Nenhum usuário ativo com acesso ao IGESP para receber a visão geral.');
+    if (!mensagem.destinatarios.length) return erro(res, 409, 'Nenhum usuário ativo com acesso ao GESP para receber a visão geral.');
     res.json(mensagem);
   });
 

@@ -98,7 +98,7 @@ function lerPlanilhas({ portal, efetivos, documentos }) {
     }, 360000);
     worker.once('message', dados => { resposta = dados; });
     worker.once('error', error => {
-      console.error('[IGESP] Leitura em segundo plano:', error.code || error.name);
+      console.error('[GESP] Leitura em segundo plano:', error.code || error.name);
     });
     worker.once('exit', code => {
       clearTimeout(timer);
@@ -137,7 +137,7 @@ igesp.post('/termo', async (req, res) => {
 });
 
 igesp.use(async (req, res, next) => {
-  if (!(await temAceite(req.user.id))) return erro(res, 403, 'Aceite o termo de responsabilidade para acessar o IGESP.');
+  if (!(await temAceite(req.user.id))) return erro(res, 403, 'Aceite o termo de responsabilidade para acessar o GESP.');
   next();
 });
 
