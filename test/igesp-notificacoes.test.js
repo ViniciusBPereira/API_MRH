@@ -142,6 +142,28 @@ test('conferência concluída envia a visão geral a todos com acesso ao IGESP',
   assert.deepEqual(lotes[0].map(m => m.destino), ['gestor@example.test', 'leitor@example.test']);
   for (const { texto } of lotes[0]) assert.doesNotMatch(texto, /^\s*- /m);
   assert.equal((await emls()).length, 4);
+
+  // Envio pelo Outlook do próprio usuário: uma mensagem para o grupo, sem envio pelo servidor.
+  const antes = esperar(await chamar('/conferencias/' + id + '/envios', leitor), 200).length;
+  const pronta = esperar(await chamar('/conferencias/' + id + '/mensagem', leitor, 'POST', {}), 200);
+  assert.deepEqual(pronta.destinatarios, ['gestor@example.test', 'leitor@example.test']);
+  assert.match(pronta.assunto, /^IGESP · Conferência de/);
+  assert.match(pronta.html, /Olá, <strong>equipe<\/strong>/);
+  assert.doesNotMatch(pronta.html, /000\.000\.000-20/);
+  const [manual] = esperar(await chamar('/conferencias/' + id + '/envios', leitor), 200);
+  assert.equal(manual.modo, 'manual');
+  assert.deepEqual(manual.resultado.map(r => [r.email, r.ok]), [['gestor@example.test', null], ['leitor@example.test', null]]);
+  assert.match(manual.resultado[0].detalhe, /Leitor Teste/);
+  esperar(await chamar('/conferencias/' + randomUUID() + '/mensagem', leitor, 'POST', {}), 404);
+  assert.equal(lotes.length, 1);
+  assert.equal((await emls()).length, 4);
+
+  // Envio automático desligado: a conferência nova não gera registro de envio.
+  process.env.IGESP_EMAIL_MODO = 'desligado';
+  const outra = esperar(await chamar('/conferencias', leitor, 'POST', form), 201);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(esperar(await chamar('/conferencias/' + outra.id + '/envios', leitor), 200).length, 0);
+  assert.equal(antes + 1, esperar(await chamar('/conferencias/' + id + '/envios', leitor), 200).length);
 });
 
 test('destino de teste só vale no ambiente local', () => {

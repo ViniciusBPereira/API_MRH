@@ -256,22 +256,54 @@ async function entregarTodas(modo, destinatarios, dados) {
   return resultado;
 }
 
-// Envia a visão geral da conferência. Retorna null se a conferência não existir ou se o pedido já foi registrado.
-export async function notificarConferencia(conferenciaId, autor, pedido = randomUUID()) {
+async function carregarConferencia(conferenciaId) {
   const { rows: [conferencia] } = await pool.query(`SELECT c.id,c.criada_em,c.arquivos,c.resumo,u.nome AS usuario
     FROM igesp_conferencias c JOIN platform_users u ON u.id=c.usuario_id
     WHERE c.id=$1 AND c.arquivada_em IS NULL`, [conferenciaId]);
+  return conferencia ?? null;
+}
+
+async function casosAbertos(conferenciaId) {
+  const { rows } = await pool.query(`SELECT r.tipo,r.cpf,r.nome,r.classificacao,c.status
+    FROM igesp_conferencia_casos r JOIN igesp_casos c USING(tipo,cpf)
+    WHERE r.conferencia_id=$1 AND c.status=ANY($2) ORDER BY r.tipo,r.nome NULLS LAST,r.cpf`, [conferenciaId, abertos]);
+  return rows;
+}
+
+function linkDaPlataforma() {
+  const base = baseDoLink();
+  return base ? base + '/regulatorio/igesp' : null;
+}
+
+// Envio pelo Outlook do próprio usuário: monta uma única mensagem para o grupo (destinatários em Cco).
+// A plataforma não envia nem confirma o envio; registra apenas quem preparou a mensagem.
+export async function prepararMensagem(conferenciaId, autor) {
+  const conferencia = await carregarConferencia(conferenciaId);
+  if (!conferencia) return null;
+  const destinatarios = await listarDestinatarios();
+  const casos = await casosAbertos(conferencia.id);
+  const { assunto, texto, html } = montarMensagem({ nome: 'equipe', conferencia, casos, link: linkDaPlataforma() });
+  const emails = destinatarios.map(d => d.email);
+  if (!emails.length) return { assunto, texto, html, destinatarios: [] };
+  const detalhe = `Mensagem preparada no Outlook de ${autor.nome}. Confirme o envio nos Itens Enviados de quem enviou.`;
+  await pool.query('INSERT INTO igesp_envios(id,conferencia_id,usuario_id,modo,resultado) VALUES($1,$2,$3,$4,$5)',
+    [randomUUID(), conferencia.id, autor.id, 'manual', JSON.stringify(emails.map(email => ({ email, ok: null, detalhe })))]);
+  await pool.query('INSERT INTO igesp_auditoria (usuario_id,acao,alvo,dados) VALUES($1,$2,$3,$4)',
+    [autor.id, 'notificacao_preparada', conferencia.id, { pendencias: casos.length, destinatarios: emails.length }]);
+  return { assunto, texto, html, destinatarios: emails };
+}
+
+// Envia a visão geral da conferência. Retorna null se a conferência não existir ou se o pedido já foi registrado.
+export async function notificarConferencia(conferenciaId, autor, pedido = randomUUID()) {
+  const conferencia = await carregarConferencia(conferenciaId);
   if (!conferencia) return null;
   const modo = modoEnvio();
   const registrado = await pool.query(`INSERT INTO igesp_envios(id,conferencia_id,usuario_id,modo)
     VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING RETURNING id`, [pedido, conferencia.id, autor.id, modo]);
   if (!registrado.rowCount) return null;
   const destinatarios = await listarDestinatarios();
-  const { rows: casos } = await pool.query(`SELECT r.tipo,r.cpf,r.nome,r.classificacao,c.status
-    FROM igesp_conferencia_casos r JOIN igesp_casos c USING(tipo,cpf)
-    WHERE r.conferencia_id=$1 AND c.status=ANY($2) ORDER BY r.tipo,r.nome NULLS LAST,r.cpf`, [conferencia.id, abertos]);
-  const base = baseDoLink();
-  const link = base ? base + '/regulatorio/igesp' : null;
+  const casos = await casosAbertos(conferencia.id);
+  const link = linkDaPlataforma();
   const resultado = await entregarTodas(modo, destinatarios, { conferencia, casos, link });
   if (!resultado.length) resultado.push({ email: '—', ok: false, detalhe: 'Nenhum usuário ativo com acesso ao IGESP.' });
   await pool.query('UPDATE igesp_envios SET resultado=$2 WHERE id=$1', [pedido, JSON.stringify(resultado)]);
@@ -281,7 +313,9 @@ export async function notificarConferencia(conferenciaId, autor, pedido = random
 }
 
 // Disparo após a importação: a resposta ao usuário não espera os e-mails.
+// Com o envio automático desligado, não registra nada: o envio fica com o botão do Outlook do usuário.
 export function notificarEmSegundoPlano(conferenciaId, autor) {
+  if (modoEnvio() === 'desligado') return;
   notificarConferencia(conferenciaId, autor).catch(e => console.error('[IGESP] Notificação por e-mail:', e.code || e.name));
 }
 
@@ -298,7 +332,15 @@ export function notificacoes(router) {
     res.json(rows);
   });
 
-  // Reenvio manual, para quando o envio automático falhar.
+  // Mensagem pronta para o usuário enviar pelo próprio Outlook (qualquer pessoa com acesso ao IGESP).
+  router.post('/conferencias/:id/mensagem', async (req, res) => {
+    const mensagem = await prepararMensagem(req.params.id, req.user);
+    if (!mensagem) return erro(res, 404, 'Conferência não encontrada.');
+    if (!mensagem.destinatarios.length) return erro(res, 409, 'Nenhum usuário ativo com acesso ao IGESP para receber a visão geral.');
+    res.json(mensagem);
+  });
+
+  // Reenvio pelo envio automático do servidor, para quando ele estiver ligado e falhar.
   router.post('/conferencias/:id/notificar', permit('regulatorio', 'gesp_gerenciar'), async (req, res) => {
     const pedido = req.body?.pedido;
     if (typeof pedido !== 'string' || !uuid.test(pedido)) return erro(res, 400, 'Pedido de envio inválido. Recarregue a página.');
