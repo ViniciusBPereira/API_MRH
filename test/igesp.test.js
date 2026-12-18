@@ -80,6 +80,14 @@ test('workflow com login da plataforma, termo, comparação, aprovação e audit
   await aceitar(gestor);
   esperar(await chamar('/excecoes/suspensao', editor, 'POST', { cpf: '000.000.000-30' }), 403);
   esperar(await chamar('/excecoes/suspensao', gestor, 'POST', { cpf: '000.000.000-30' }), 201);
+  // Remoção em lote: só quem gerencia; remove apenas os CPFs informados.
+  esperar(await chamar('/excecoes/fora_gesp', gestor, 'POST', { cpf: '000.000.000-91' }), 201);
+  esperar(await chamar('/excecoes/fora_gesp', gestor, 'POST', { cpf: '000.000.000-92' }), 201);
+  esperar(await chamar('/excecoes/fora_gesp/remover', editor, 'POST', { cpfs: ['000.000.000-91'] }), 403);
+  esperar(await chamar('/excecoes/fora_gesp/remover', gestor, 'POST', { cpfs: [] }), 400);
+  assert.equal(esperar(await chamar('/excecoes/fora_gesp/remover', gestor, 'POST', { cpfs: ['000.000.000-91', '000.000.000-92', '000.000.000-30'] }), 200).quantidade, 2);
+  assert.deepEqual(esperar(await chamar('/excecoes/fora_gesp', gestor), 200), []);
+  assert.equal(esperar(await chamar('/excecoes/suspensao', gestor), 200).length, 1);
 
   const form = new FormData();
   for (const [chave, valor] of Object.entries({ empresas: '54', filiais: '2V,Z0', cargo: 'VIGIL', dias: '30' })) form.set(chave, valor);

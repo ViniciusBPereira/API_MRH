@@ -375,6 +375,21 @@ igesp.delete('/excecoes/:lista/:cpf', permissao('gesp_gerenciar'), async (req, r
   res.sendStatus(204);
 });
 
+// Remoção em lote: os CPFs marcados na tela (com "Selecionar todos", a lista inteira exibida).
+igesp.post('/excecoes/:lista/remover', permissao('gesp_gerenciar'), async (req, res) => {
+  const lista = req.body?.cpfs;
+  if (!Array.isArray(lista) || !lista.length || lista.length > 200000) return erro(res, 400, 'Selecione ao menos um CPF.');
+  const cpfs = [...new Set(lista.map(cpf => cpfNormalizado(String(cpf ?? ''))).filter(Boolean))];
+  if (!cpfs.length) return erro(res, 400, 'Selecione ao menos um CPF válido.');
+  const removidos = await transacao(async client => {
+    const { rows } = await client.query('DELETE FROM igesp_excecoes WHERE lista=$1 AND cpf=ANY($2::text[]) RETURNING cpf,nome,observacao',
+      [req.params.lista, cpfs]);
+    if (rows.length) await auditar(client, req.user, 'excecoes_removidas', req.params.lista, { quantidade: rows.length, registros: rows });
+    return rows.length;
+  });
+  res.json({ quantidade: removidos });
+});
+
 igesp.get('/auditoria', permissao('gesp_aprovar'), async (req, res) => {
   const busca = texto(req.query.busca, 150);
   const { rows } = await pool.query(`SELECT a.id,a.acao,a.alvo,a.registrado_em,u.nome AS usuario,
