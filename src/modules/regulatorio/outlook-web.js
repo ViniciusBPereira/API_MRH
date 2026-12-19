@@ -1,6 +1,5 @@
-import {access,mkdir,readFile} from 'node:fs/promises';
-import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {urlSala,emPareamento,consultarSala,iniciarSala,encerrarSala} from './sala-outlook.js';
+import {access,mkdir} from 'node:fs/promises';
 import path from 'node:path';
 
 const origem='https://outlook.office.com';
@@ -18,7 +17,6 @@ let conexao;
 const loginMicrosoft=host=>host==='login.microsoftonline.com'||host==='login.live.com';
 const emailConfigurado=()=>process.env.NC_OUTLOOK_ACCOUNT?.trim();
 const perfilConfigurado=()=>process.env.NC_OUTLOOK_PROFILE;
-const scriptParear=fileURLToPath(new URL('../../../scripts/parear-outlook.sh',import.meta.url));
 const viewport={width:1280,height:900};
 
 function perfilValido(){
@@ -30,7 +28,7 @@ async function abrirChromium(headless){
   const {default:puppeteer}=await import('puppeteer');
   return puppeteer.launch({headless,userDataDir:perfilConfigurado(),defaultViewport:viewport,
     executablePath:process.env.NC_OUTLOOK_CHROMIUM||'/usr/bin/chromium',
-      timeout:tempoCaixa,args:['--no-sandbox','--disable-dev-shm-usage','--no-first-run','--window-size=1280,900']});
+      timeout:tempoCaixa,args:['--password-store=basic','--no-sandbox','--disable-dev-shm-usage','--no-first-run','--window-size=1280,900']});
 }
 
 function atualizar(atual,estado,mensagem){
@@ -38,41 +36,10 @@ function atualizar(atual,estado,mensagem){
   atual.mensagem=mensagem;
 }
 
-async function anexarDesktopLinux(atual){
-  const arquivo=path.join(perfilConfigurado(),'DevToolsActivePort');
-  const texto=await readFile(arquivo,'utf8').catch(()=>'');
-  const porta=Number(texto.split('\n')[0]);
-  if(!Number.isInteger(porta)||porta<1||porta>65535)return;
-  const {default:puppeteer}=await import('puppeteer');
-  atual.browser=await puppeteer.connect({browserURL:'http://127.0.0.1:'+porta,protocolTimeout:tempoCaixa,defaultViewport:viewport}).catch(()=>null);
-  if(atual.browser)atual.pagina=(await atual.browser.pages()).find(page=>page.url()!=='about:blank');
-}
-
-function abrirDesktopLinux(atual){
-  const filho=spawn('sh',[scriptParear],{stdio:['ignore','pipe','ignore']});
-  atual.filho=filho;
-  let buffer='';
-  filho.stdout.setEncoding('utf8');
-  filho.stdout.on('data',trecho=>{
-    buffer+=trecho;
-    if(/\bVNC:\s*([0-9a-f]{8})/i.test(buffer))atual.senhaVnc=buffer.match(/\bVNC:\s*([0-9a-f]{8})/i)[1];
-    if(buffer.length>4096)buffer=buffer.slice(-1024);
-  });
-  filho.once('error',()=>atual.estado!=='conectado'&&atual.estado!=='encerrando'&&
-    atualizar(atual,'erro','O navegador remoto não abriu. Confira Xvfb, VNC e as permissões do volume.'));
-  filho.once('exit',()=>{
-    atual.senhaVnc=null;
-    if(atual.estado!=='encerrando'&&atual.estado!=='erro'){
-      atualizar(atual,'fechado','O navegador do Outlook foi fechado. Clique em Conectar Outlook se quiser tentar novamente.');
-    }
-  });
-}
-
-export function estadoOutlook(mostrarPareamento=false){
+export function estadoOutlook(){
   if(!outlookAtivo())return {ativo:false};
   const estado=conexao?.estado||'desconectado';
-  return {ativo:true,estado,mensagem:conexao?.mensagem,
-    ...(mostrarPareamento&&conexao?.senhaVnc&&estado!=='conectado'?{senhaVnc:conexao.senhaVnc}:{})};
+  return {ativo:true,estado,mensagem:conexao?.mensagem,permiteSala:Boolean(urlSala())};
 }
 
 export async function fecharOutlook(){
@@ -82,16 +49,45 @@ export async function fecharOutlook(){
   atual.estado='encerrando';
   await atual.verificador?.close().catch(()=>{});
   await atual.browser?.close().catch(()=>{});
-  if(atual.filho&&atual.filho.exitCode===null)atual.filho.kill('SIGTERM');
 }
 
-export async function conectarOutlook(){
+export async function consultarOutlook(dono){
+  if(!outlookAtivo())return {ativo:false};
+  const sala=await consultarSala(dono);
+  return sala?{ativo:true,...sala}:estadoOutlook();
+}
+
+export async function parearOutlook(dono){
+  if(!outlookAtivo()||!perfilValido()||!urlSala())return estadoOutlook();
+  if(ocupado||['abrindo','autenticando','mfa','acao_necessaria'].includes(conexao?.estado))return consultarOutlook(dono);
+  ocupado=true;
+  try{
+    await fecharOutlook();
+    return {ativo:true,...await iniciarSala(dono)};
+  }catch{
+    return {...estadoOutlook(),estado:'erro',mensagem:'Não foi possível reservar o perfil. Confira o volume e se o Chromium está aberto.'};
+  }finally{ocupado=false;}
+}
+
+export async function finalizarPareamento(dono,cancelar){
+  if(ocupado)return consultarOutlook(dono);
+  ocupado=true;
+  try{
+    if(!await encerrarSala(dono))return {...await consultarOutlook(dono),mensagem:'Aguarde o encerramento da sala ou confira a sessão do administrador.'};
+  }finally{ocupado=false;}
+  return cancelar?estadoOutlook():conectarOutlook(dono);
+}
+
+export async function conectarOutlook(dono){
   if(!outlookAtivo()||!perfilValido())return {ativo:outlookAtivo(),estado:'erro',mensagem:'Configure a conta e o perfil dedicado do Outlook.'};
   if(ocupado)return {...estadoOutlook(true),mensagem:'Aguarde o envio em andamento para conectar.'};
-  if(conexao&&['abrindo','autenticando','mfa','acao_necessaria','conectado'].includes(conexao.estado))return estadoOutlook(true);
+  if(conexao&&['abrindo','autenticando','mfa','acao_necessaria'].includes(conexao.estado))return estadoOutlook(true);
   // Reserva imediatamente a sessão. Chamadas concorrentes apenas consultam seu estado.
   ocupado=true;
-  try{await fecharOutlook();}finally{ocupado=false;}
+  try{
+    if(await emPareamento())return await consultarOutlook(dono);
+    await fecharOutlook();
+  }finally{ocupado=false;}
   const atual={estado:'abrindo',mensagem:'Abrindo o navegador dedicado do Outlook.'};
   conexao=atual;
   atual.trabalho=(async()=>{
@@ -106,15 +102,18 @@ export async function conectarOutlook(){
       await verificarCaixa(pagina,emailConfigurado());
       if(conexao!==atual)return;
       await pagina.keyboard.press('Escape').catch(()=>{});
+      await verificador.close();
+      verificador=null;
       atualizar(atual,'conectado','Caixa do Outlook conectada.');
       return;
     }catch{ /* Se a sessão salva precisar de autenticação, abre o navegador interativo. */ }
     finally{await verificador?.close().catch(()=>{});atual.verificador=null;}
     if(conexao!==atual)return;
-    atualizar(atual,'autenticando',process.platform==='win32'?
-      'Conclua o login na janela da Microsoft aberta no computador que executa o backend.':
-      'Abra o VNC pelo túnel SSH para usar a tela da Microsoft no servidor.');
-    if(process.platform!=='win32'){abrirDesktopLinux(atual);return;}
+    if(process.platform!=='win32'){
+      atualizar(atual,'erro',urlSala()?'Sessão não confirmada. Abra a janela de login e confira a conta.':'Configure NC_OUTLOOK_ROOM_URL e o serviço de login no Dokploy.');
+      return;
+    }
+    atualizar(atual,'autenticando','Conclua o login na janela da Microsoft aberta no computador que executa o backend.');
     atual.browser=await abrirChromium(false);
     if(conexao!==atual){await atual.browser.close();return;}
     [atual.pagina]=await atual.browser.pages();
@@ -132,7 +131,6 @@ export async function verificarConexaoOutlook(manual=false){
   if(atual.estado==='conectado'&&(!atual.browser||atual.browser.connected))return estadoOutlook(true);
   atual.verificando=true;
   try{
-    if(!atual.browser&&atual.senhaVnc)await anexarDesktopLinux(atual);
     if(atual.browser&&!atual.browser.connected){
       atualizar(atual,'fechado','A janela do Outlook foi fechada. Clique em conectar para verificar a sessão gravada.');
       return estadoOutlook(true);
@@ -176,7 +174,7 @@ export async function verificarConexaoOutlook(manual=false){
 function validarPagina(page){
   const endereco=new URL(page.url());
   if(endereco.origin===origem||endereco.origin==='https://outlook.cloud.microsoft')return;
-  throw new Error('Sessão do Outlook precisa de login ou MFA. Abra o pareamento no servidor.');
+  throw new Error('Sessão do Outlook precisa de login ou MFA. Verifique a conexão em Administração → Outlook.');
 }
 
 export async function verificarConta(page,email){
@@ -353,7 +351,7 @@ export async function enviarEmailOutlook(destino,assunto,texto){
       return await enviarNoNavegador(pagina,{remetente,destino,assunto,texto});
     }
     const pareando=await access(path.join(perfil,'.pareando')).then(()=>true,()=>false);
-    if(pareando)return 'O Outlook está em pareamento. Feche o Chromium no servidor antes de enviar.';
+    if(pareando||await emPareamento())return 'O Outlook está em pareamento. Feche o Chromium no servidor antes de enviar.';
     browser=await abrirChromium(true).catch(()=>{
       throw new Error('O Chromium do Outlook não abriu. Confira o binário, a permissão do volume e se o perfil já está em uso.');
     });

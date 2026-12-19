@@ -1,0 +1,26 @@
+{
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "PasswordManagerEnabled": false,
+  "DeveloperToolsAvailability": 2,
+  "DownloadRestrictions": 3,
+  "AllowFileSelectionDialogs": false,
+  "ExtensionInstallBlocklist": [
+    "*"
+  ],
+  "BrowserGuestModeEnabled": false,
+  "BrowserAddPersonEnabled": false,
+  "DefaultNotificationsSetting": 2,
+  "URLBlocklist": [
+    "file://*",
+    "chrome://*",
+    "devtools://*"
+  ],
+  "DefaultPopupsSetting": 2,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "RestoreOnStartup": 4,
+  "RestoreOnStartupURLs": [
+    "https://outlook.office.com/mail/0/"
+  ]
+}

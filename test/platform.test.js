@@ -59,6 +59,7 @@ test('a configuração do Outlook fica restrita ao administrador designado',asyn
     assert.equal((await request(path+'/conectar',post)).status,401);
     assert.equal((await request(path+'/conectar',{...post,token:adminToken})).status,403);
     assert.equal((await request(path+'/verificar',{...post,token:adminToken})).status,403);
+    for(const rota of ['/parear','/finalizar'])assert.equal((await request(path+rota,{...post,token:adminToken})).status,403);
     assert.equal((await request(path+'/admin',{token:adminToken})).status,403);
     assert.deepEqual((await request(path,{token:adminToken})).data,{ativo:true});
     process.env.NC_OUTLOOK_OPERATOR_EMAIL=credentials.email;

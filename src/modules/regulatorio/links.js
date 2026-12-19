@@ -6,7 +6,7 @@ import {adminOnly,permit} from '../../platform/auth.js';
 import {validarEvidencia} from './anexos.js';
 import {enviarWhatsAppWeb,webPronto} from './whatsapp-web.js';
 import {enviarEmail} from './smtp.js';
-import {conectarOutlook,enviarEmailOutlook,estadoOutlook,outlookAtivo,verificarConexaoOutlook} from './outlook-web.js';
+import {parearOutlook,consultarOutlook,finalizarPareamento,conectarOutlook,enviarEmailOutlook,outlookAtivo,verificarConexaoOutlook} from './outlook-web.js';
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const hash=token=>createHash('sha256').update(token).digest('hex');
@@ -43,9 +43,17 @@ function resultadoOutlook(resultado){
 
 export function registrarLinksAuditoria(router){
   router.get('/outlook-web',permit('regulatorio','cobrar'),(_req,res)=>res.json({ativo:outlookAtivo()}));
-  router.get('/outlook-web/admin',adminOnly,operadorOutlook,(_req,res)=>res.json(estadoOutlook(true)));
-  router.post('/outlook-web/conectar',adminOnly,operadorOutlook,async(_req,res)=>res.json(await conectarOutlook()));
-  router.post('/outlook-web/verificar',adminOnly,operadorOutlook,async(req,res)=>res.json(await verificarConexaoOutlook(req.body?.manual===true)));
+  const privado=[adminOnly,operadorOutlook,(_req,res,next)=>{res.set('Cache-Control','no-store');next();}];
+  router.get('/outlook-web/admin',...privado,async(req,res)=>
+    res.json(await consultarOutlook(req.sessionId)));
+  router.post('/outlook-web/conectar',...privado,async(req,res)=>
+    res.json(await conectarOutlook(req.sessionId)));
+  router.post('/outlook-web/parear',...privado,async(req,res)=>
+    res.json(await parearOutlook(req.sessionId)));
+  router.post('/outlook-web/finalizar',...privado,async(req,res)=>
+    res.json(await finalizarPareamento(req.sessionId,req.body?.cancelar===true)));
+  router.post('/outlook-web/verificar',...privado,async(req,res)=>
+    res.json(await verificarConexaoOutlook(req.body?.manual===true)));
   router.post('/auditorias/:id/link',permit('regulatorio','cobrar'),async(req,res)=>{
     const {pedido,email='',whatsapp='',modoEmail='smtp'}=req.body??{};
     if(!uuid.test(pedido??'')||typeof email!=='string'||typeof whatsapp!=='string'||

@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import wweb from 'whatsapp-web.js';
+import {setTimeout as esperar} from 'node:timers/promises';
+import {iniciarWhatsAppWeb,estadoWhatsAppWeb,fecharWhatsAppWeb,enviarWhatsAppWeb} from '../src/modules/regulatorio/whatsapp-web.js';
+
+test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo plano',async t=>{
+  const numero='5511000000000';
+  process.env.NC_WHATSAPP_WEB='true';
+  process.env.NC_WHATSAPP_WEB_SESSION='test-session';
+  process.env.NC_WHATSAPP_WEB_NUMBER=numero;
+  let cliente;
+  const original=wweb.Client;
+  t.after(async()=>{await fecharWhatsAppWeb();wweb.Client=original;});
+  wweb.Client=class extends EventEmitter{
+    constructor(options){super();this.options=options;cliente=this;}
+    async initialize(){this.emit('qr','codigo-de-teste');}
+    async destroy(){}
+    async logout(){this.logoutChamado=true;}
+    async sendMessage(id,body){return {id:{_serialized:id+'-'+body}};}
+  };
+  iniciarWhatsAppWeb();
+  for(let i=0;i<100&&!estadoWhatsAppWeb(true).qr;i++)await esperar(20);
+  assert.match(estadoWhatsAppWeb(true).qr,/^data:image\/png/);
+  assert.equal(estadoWhatsAppWeb().qr,undefined);
+  assert.equal(cliente.options.puppeteer.headless,true);
+  cliente.info={wid:{user:'5511111111111'}};
+  cliente.emit('ready');
+  assert.equal(cliente.logoutChamado,true);
+  assert.equal((await enviarWhatsAppWeb(numero,'teste')).estado,'WhatsApp desconectado');
+  iniciarWhatsAppWeb();
+  for(let i=0;i<100&&!estadoWhatsAppWeb(true).qr;i++)await esperar(20);
+  cliente.emit('authenticated');
+  assert.equal(estadoWhatsAppWeb(true).qr,undefined);
+  cliente.info={wid:{user:numero,_serialized:'conta'}};
+  cliente.emit('ready');
+  assert.equal((await enviarWhatsAppWeb(numero,'teste')).mensagemId,'conta-teste');
+  cliente.emit('disconnected');
+  assert.equal(estadoWhatsAppWeb().estado,'desconectado');
+});

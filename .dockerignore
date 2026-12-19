@@ -15,3 +15,9 @@ dev
 **/config.json
 **/__pycache__/
 **/.venv/
+
+outlook-session
+igesp-outlook-session
+**/.nc-sala
+**/.nc-ativa
+**/.nc-pronta

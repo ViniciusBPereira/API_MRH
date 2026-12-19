@@ -1,5 +1,7 @@
 # E-mails do IGESP pelo Outlook Web
 
+O pareamento legado do IGESP exige uma imagem construída com o argumento `IGESP_LEGACY_DESKTOP=true`. A imagem padrão não instala VNC. A Tratativa NC usa configuração independente.
+
 Quando uma conferência do IGESP termina, o backend envia a visão geral a cada usuário ativo com acesso ao IGESP (Regulatório com `view` + `gesp`). O envio do IGESP é **independente da Tratativa NC**: conta, perfil do navegador, variáveis e pareamento próprios. Nada aqui altera `NC_OUTLOOK_*` nem a tela Administração → Outlook.
 
 ## Variáveis (Dokploy → backend)

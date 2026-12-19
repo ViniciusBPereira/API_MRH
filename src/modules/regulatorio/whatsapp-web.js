@@ -31,6 +31,7 @@ export function iniciarWhatsAppWeb(){
     const {default:QRCode}=await import('qrcode');
     const atual=new Client({
       authStrategy:new LocalAuth({dataPath}),
+      qrMaxRetries:10,
       webVersionCache:{type:'none'},
       puppeteer:{
         executablePath:process.env.NC_WHATSAPP_WEB_CHROMIUM||'/usr/bin/chromium',
@@ -43,7 +44,7 @@ export function iniciarWhatsAppWeb(){
       if(cliente!==atual)return;
       const versao=++versaoQr;
       estado='parear';qr=null;
-      const imagem=await QRCode.toDataURL(codigo).catch(()=>null);
+      const imagem=await QRCode.toDataURL(codigo,{width:360,margin:4}).catch(()=>null);
       if(cliente===atual&&estado==='parear'&&versao===versaoQr)qr=imagem;
     });
     atual.on('authenticated',()=>{if(cliente===atual){qr=null;estado='iniciando';}});
@@ -64,7 +65,7 @@ export function iniciarWhatsAppWeb(){
     await atual.initialize();
   })().catch(error=>{
     qr=null;estado='erro';
-    console.error('[WhatsApp Web]',error.message);
+    console.error('[WhatsApp Web]',error.code||error.name);
   }).finally(()=>{iniciando=null;});
 }
 

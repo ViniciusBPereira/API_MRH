@@ -1,0 +1,24 @@
+services:
+  outlook-login:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 45s
+    shm_size: 1gb
+    expose:
+      - "8080"
+    ports:
+      - "56000-56010:56000-56010/udp"
+    volumes:
+      - outlook:/perfil
+    environment:
+      NEKO_WEBRTC_EPR: 56000-56010
+      NEKO_WEBRTC_NAT1TO1: "${OUTLOOK_IP_PUBLICO:?Informe o IPv4 público da VPS}"
+      NEKO_DESKTOP_SCREEN: 1280x900@20
+      NEKO_MEMBER_PROVIDER: multiuser
+      NEKO_PLUGINS_ENABLED: "false"
+volumes:
+  outlook:
+    external: true
+    name: "${OUTLOOK_VOLUME:?Informe o nome do volume Docker da API}"

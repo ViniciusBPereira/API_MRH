@@ -28,3 +28,10 @@ backups/
 .pgpass
 SHA256SUMS
 *.pyc
+
+**/whatsapp-session/
+**/outlook-session/
+**/igesp-outlook-session/
+.nc-sala
+.nc-ativa
+.nc-pronta

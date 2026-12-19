@@ -19,10 +19,10 @@ function estadoLote(resultado,criado){
 }
 
 export function carteiras(router){
-  router.get('/whatsapp-web',cobrar,(req,res)=>res.json(estadoWhatsAppWeb(req.user.role==='admin')));
+  router.get('/whatsapp-web',cobrar,(req,res)=>res.set('Cache-Control','no-store').json(estadoWhatsAppWeb(req.user.role==='admin')));
   router.post('/whatsapp-web/conectar',adminOnly,(_req,res)=>{
     iniciarWhatsAppWeb();
-    res.json(estadoWhatsAppWeb(true));
+    res.set('Cache-Control','no-store').json(estadoWhatsAppWeb(true));
   });
   router.get('/whatsapp-web/grupos',adminOnly,async(_req,res)=>res.json(await gruposWhatsAppWeb()));
 

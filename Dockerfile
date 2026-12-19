@@ -2,7 +2,8 @@ FROM node:22-bookworm-slim
 ENV NODE_ENV=production TZ=America/Sao_Paulo
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation socat x11vnc xauth xvfb && rm -rf /var/lib/apt/lists/*
+ARG IGESP_LEGACY_DESKTOP=false
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation $(if [ "$IGESP_LEGACY_DESKTOP" = true ]; then echo socat x11vnc xauth xvfb; fi) && rm -rf /var/lib/apt/lists/*
 COPY package*.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY --chown=node:node src ./src
