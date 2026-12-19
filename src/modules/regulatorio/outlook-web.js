@@ -1,5 +1,5 @@
 import {urlSala,emPareamento,consultarSala,iniciarSala,encerrarSala} from './sala-outlook.js';
-import {access,mkdir} from 'node:fs/promises';
+import {access,mkdir,lstat} from 'node:fs/promises';
 import path from 'node:path';
 
 const origem='https://outlook.office.com';
@@ -93,24 +93,40 @@ export async function conectarOutlook(dono){
   atual.trabalho=(async()=>{
     await mkdir(perfilConfigurado(),{recursive:true,mode:0o700});
     let verificador;
+    let motivo='O Chromium não abriu. Confira o executável e as permissões do volume.';
     try{
+      if(await lstat(path.join(perfilConfigurado(),'SingletonLock')).catch(e=>{
+        if(e.code!=='ENOENT')throw e;
+      })){
+        motivo='O Chromium ainda mantém um bloqueio no perfil (SingletonLock). Aguarde o encerramento antes de verificar novamente.';
+        throw new Error('Perfil ocupado');
+      }
       verificador=await abrirChromium(true);
+      motivo='O Chromium abriu, mas não foi possível carregar o Outlook. Confira a conexão com a Microsoft.';
       atual.verificador=verificador;
       if(conexao!==atual)return;
       const [pagina]=await verificador.pages();
-      await pagina.goto(origem+'/mail/0/',{waitUntil:'domcontentloaded',timeout:tempoCaixa});
+      await abrirOutlook(pagina,origem+'/mail/0/');
+      motivo='O Outlook abriu, mas não foi possível confirmar o remetente configurado.';
       await verificarCaixa(pagina,emailConfigurado());
       if(conexao!==atual)return;
       await pagina.keyboard.press('Escape').catch(()=>{});
+      motivo='A caixa foi confirmada, mas o Chromium não encerrou corretamente.';
       await verificador.close();
       verificador=null;
       atualizar(atual,'conectado','Caixa do Outlook conectada.');
       return;
-    }catch{ /* Se a sessão salva precisar de autenticação, abre o navegador interativo. */ }
+    }catch(e){
+      if(e.code==='LOGIN_MICROSOFT')motivo='A Microsoft solicitou login ou MFA ao reabrir o perfil. Entre novamente e escolha manter a sessão, se permitido.';
+      else if(e.code==='ORIGEM_INESPERADA')motivo='O navegador foi redirecionado para fora do Outlook. Confira o login corporativo.';
+      else if(e.code==='EACCES'||e.code==='EROFS')motivo='O backend não tem acesso de gravação ao perfil do Outlook.';
+      else if(e.name==='TimeoutError')motivo='Tempo esgotado ao carregar o Outlook. Tente verificar a sessão salva novamente.';
+      else if(e.message?.startsWith('O Outlook abriu, mas a janela'))motivo='O Outlook abriu, mas o editor não carregou para confirmar o remetente.';
+    }
     finally{await verificador?.close().catch(()=>{});atual.verificador=null;}
     if(conexao!==atual)return;
     if(process.platform!=='win32'){
-      atualizar(atual,'erro',urlSala()?'Sessão não confirmada. Abra a janela de login e confira a conta.':'Configure NC_OUTLOOK_ROOM_URL e o serviço de login no Dokploy.');
+      atualizar(atual,'erro',urlSala()?motivo:'Configure NC_OUTLOOK_ROOM_URL e o serviço de login no Dokploy.');
       return;
     }
     atualizar(atual,'autenticando','Conclua o login na janela da Microsoft aberta no computador que executa o backend.');
@@ -171,10 +187,29 @@ export async function verificarConexaoOutlook(manual=false){
   return estadoOutlook(true);
 }
 
+// A autenticação silenciosa da Microsoft pode navegar várias vezes após DOMContentLoaded.
+export async function abrirOutlook(page,url){
+  await page.goto(url,{waitUntil:'domcontentloaded',timeout:tempoCaixa});
+  try{
+    const pronto=await page.waitForFunction((origens,seletores)=>{
+      if(!origens.includes(location.origin))return false;
+      return [...document.querySelectorAll(seletores)].some(el=>el.getClientRects().length);
+    },{timeout:tempoCaixa},[origem,'https://outlook.cloud.microsoft'],
+      [conta,botaoConta,corpoCampo,'[role="main"]','main'].join(','));
+    await pronto.dispose();
+  }catch(e){
+    validarPagina(page);
+    if(e.name!=='TimeoutError')throw e;
+  }
+  validarPagina(page);
+}
+
 function validarPagina(page){
   const endereco=new URL(page.url());
   if(endereco.origin===origem||endereco.origin==='https://outlook.cloud.microsoft')return;
-  throw new Error('Sessão do Outlook precisa de login ou MFA. Verifique a conexão em Administração → Outlook.');
+  const erro=new Error('Sessão do Outlook precisa de login ou MFA. Verifique a conexão em Administração → Outlook.');
+  erro.code=loginMicrosoft(endereco.hostname)?'LOGIN_MICROSOFT':'ORIGEM_INESPERADA';
+  throw erro;
 }
 
 export async function verificarConta(page,email){
@@ -264,7 +299,7 @@ async function verificarCaixa(page,remetente,{mesmaAba=false}={}){
   const editor=mesmaAba?page:await page.browser().newPage();
   try{
     if(!mesmaAba||!new URL(editor.url()).pathname.includes('/deeplink/compose')){
-      await editor.goto(origem+'/mail/0/deeplink/compose',{waitUntil:'domcontentloaded',timeout:tempoCaixa});
+      await abrirOutlook(editor,origem+'/mail/0/deeplink/compose');
     }
     validarPagina(editor);
     await editor.waitForSelector(corpoCampo,{visible:true,timeout:tempoCaixa});
@@ -279,12 +314,12 @@ async function verificarCaixa(page,remetente,{mesmaAba=false}={}){
 }
 
 export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
-  await page.goto(origem+'/mail/0/',{waitUntil:'domcontentloaded',timeout:tempoCaixa});
+  await abrirOutlook(page,origem+'/mail/0/');
   let contaConfirmada=false;
   try{await verificarConta(page,remetente);contaConfirmada=true;}catch{validarPagina(page);}
   const url=new URL('/mail/0/deeplink/compose',origem);
   url.search=new URLSearchParams({to:destino,subject:assunto});
-  await page.goto(url.href,{waitUntil:'domcontentloaded',timeout:tempo});
+  await abrirOutlook(page,url.href);
   validarPagina(page);
   const editor=await page.waitForSelector(corpoCampo,{visible:true,timeout:tempo}).catch(()=>null);
   validarPagina(page);

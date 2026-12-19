@@ -4,7 +4,7 @@ import {mkdtemp,rmdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer';
-import {conectarOutlook,enviarNoNavegador,estadoOutlook,fecharOutlook,verificarConexaoOutlook} from '../src/modules/regulatorio/outlook-web.js';
+import {abrirOutlook,verificarConta,conectarOutlook,enviarNoNavegador,estadoOutlook,fecharOutlook,verificarConexaoOutlook} from '../src/modules/regulatorio/outlook-web.js';
 
 const executavel=process.env.TEST_OUTLOOK_CHROMIUM;
 const remetente='regulatorio@example.test',destino='operacao@example.test';
@@ -104,4 +104,34 @@ test('Chromium local confirma a composição antes de clicar uma única vez em e
     await assert.rejects(enviarNoNavegador(page,mensagem),/confirmar a caixa/);
     assert.notEqual(await page.title(),'Clicou');
   }finally{await browser.close();}
+});
+
+test('aguarda a autenticação silenciosa antes de conferir a caixa sem enviar mensagens',{skip:!executavel},async()=>{
+  const browser=await puppeteer.launch({headless:true,executablePath:executavel,args:['--no-sandbox']});
+  try{
+    const page=await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request',request=>{
+      const url=new URL(request.url());
+      let body;
+      if(url.origin==='https://login.microsoftonline.com'){
+        body='<script>setTimeout(()=>location.replace("https://outlook.cloud.microsoft/mail/0/"),400)</script>';
+      }else if(url.origin==='https://outlook.cloud.microsoft'){
+        body='<span id="mectrl_currentAccount_secondary">'+remetente+'</span>';
+      }else return request.abort();
+      return request.respond({status:200,contentType:'text/html',body});
+    });
+    await abrirOutlook(page,'https://login.microsoftonline.com/');
+    await verificarConta(page,remetente);
+    assert.equal(page.url(),'https://outlook.cloud.microsoft/mail/0/');
+  }finally{await browser.close();}
+});
+
+test('exige novo login se a Microsoft mantiver a tela de autenticação',async()=>{
+  const pagina={
+    goto:async()=>{},
+    url:()=> 'https://login.microsoftonline.com/',
+    waitForFunction:async()=>{throw Object.assign(new Error(),{name:'TimeoutError'});}
+  };
+  await assert.rejects(abrirOutlook(pagina,'https://outlook.office.com/'),{code:'LOGIN_MICROSOFT'});
 });
