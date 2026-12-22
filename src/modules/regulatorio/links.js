@@ -1,3 +1,4 @@
+import {compartilhada} from './sessao-central.js';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {Router} from 'express';
 import multer from 'multer';
@@ -42,8 +43,29 @@ function resultadoOutlook(resultado){
 }
 
 export function registrarLinksAuditoria(router){
-  router.get('/outlook-web',permit('regulatorio','cobrar'),(_req,res)=>res.json({ativo:outlookAtivo()}));
+  router.get('/outlook-web',permit('regulatorio','cobrar'),(_req,res)=>res.json({ativo:outlookAtivo(),...(compartilhada()?{central:true}:{})}));
   const privado=[adminOnly,operadorOutlook,(_req,res,next)=>{res.set('Cache-Control','no-store');next();}];
+  function teste(email){
+    let depois=0;
+    return async(req,res)=>{
+      if(!compartilhada())return res.sendStatus(404);
+      if(req.body?.confirmar!==true)return res.sendStatus(400);
+      if(Date.now()<depois)return res.status(429).json({mensagem:'Aguarde um minuto antes de repetir o teste.'});
+      const destino=email?process.env.NC_OUTLOOK_ACCOUNT?.trim():process.env.NC_WHATSAPP_WEB_NUMBER;
+      if(!destino||(email?(await consultarOutlook(req.sessionId)).estado!=='conectado':!webPronto())){
+        return res.status(409).json({mensagem:'Feche a sala e verifique a conexão antes do teste.'});
+      }
+      if(Date.now()<depois)return res.sendStatus(429);
+      depois=Infinity;
+      try{
+        const texto='Teste da plataforma MRH para a própria conta em '+new Date().toISOString();
+        const mensagem=email?await enviarEmailOutlook(destino,'Teste MRH',texto):(await enviarWhatsAppWeb(destino,texto)).estado;
+        res.json({mensagem});
+      }finally{depois=Date.now()+60000;}
+    };
+  }
+  router.post('/outlook-web/testar',...privado,teste(true));
+  router.post('/whatsapp-web/testar',adminOnly,teste(false));
   router.get('/outlook-web/admin',...privado,async(req,res)=>
     res.json(await consultarOutlook(req.sessionId)));
   router.post('/outlook-web/conectar',...privado,async(req,res)=>
@@ -55,7 +77,8 @@ export function registrarLinksAuditoria(router){
   router.post('/outlook-web/verificar',...privado,async(req,res)=>
     res.json(await verificarConexaoOutlook(req.body?.manual===true)));
   router.post('/auditorias/:id/link',permit('regulatorio','cobrar'),async(req,res)=>{
-    const {pedido,email='',whatsapp='',modoEmail='smtp'}=req.body??{};
+    const {pedido,email='',whatsapp='',modoEmail:canal='smtp'}=req.body??{};
+    const modoEmail=compartilhada()?'outlook-web':canal;
     if(!uuid.test(pedido??'')||typeof email!=='string'||typeof whatsapp!=='string'||
       !['smtp','outlook-web'].includes(modoEmail)||
       (email&&(email.length>254||!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(email)))||

@@ -1,0 +1,153 @@
+import {iniciarWhatsAppWeb,fecharWhatsAppWeb,estadoWhatsAppWeb,enviarWhatsAppWeb,gruposWhatsAppWeb} from './regulatorio/whatsapp-web.js';
+import http from 'node:http';
+import {spawn} from 'node:child_process';
+import {readFile,rm,writeFile,chmod} from 'node:fs/promises';
+import {randomBytes} from 'node:crypto';
+import {setTimeout as esperar} from 'node:timers/promises';
+import {once} from 'node:events';
+import puppeteer from 'puppeteer';
+import {verificarCaixa,enviarNoNavegador,abrirOutlook} from './regulatorio/outlook-web.js';
+import {enviarNaPagina} from './igesp/outlook.js';
+
+const perfil='/perfil',socket=perfil+'/.mrh.sock',inicio='https://outlook.office.com/mail/0/';
+const whatsapp=process.env.MRH_CANAL==='whatsapp';
+if(whatsapp){
+  process.env.NC_WHATSAPP_WEB='true';
+  process.env.NC_WHATSAPP_WEB_SESSION=perfil;
+}
+let iniciado=false,browser,principal,sala,ocupado=false,encerrando=false;
+process.umask(0o077);
+const apagar=nome=>rm(perfil+'/'+nome,{force:true});
+async function navegador(){
+  if(!browser?.connected){
+    browser=await puppeteer.launch({executablePath:'/usr/bin/chromium',userDataDir:perfil,pipe:true,
+      headless:false,defaultViewport:null,handleSIGINT:false,handleSIGTERM:false,
+      args:['--no-sandbox','--disable-dev-shm-usage','--no-first-run','--password-store=basic','--start-maximized']});
+    [principal]=await browser.pages();
+  }
+  if(!principal||principal.isClosed())principal=await browser.newPage();
+  return principal;
+}
+async function pedido(){
+  try{
+    const [id,fim,chave]=(await readFile(perfil+'/.nc-sala','utf8')).trim().split(' ');
+    const restante=Number(fim)*1000-Date.now();
+    if(/^[a-f0-9]{32}$/.test(id)&&/^[a-f0-9]{48}$/.test(chave)&&restante>0&&restante<=610000)return {id,chave};
+  }catch(e){if(e.code!=='ENOENT')throw e;}
+}
+async function fecharSala(){
+  const atual=sala;
+  if(atual){
+    atual.proc.kill('SIGTERM');
+    await Promise.race([atual.fim,esperar(3500)]);
+    if(atual.proc.exitCode===null&&!atual.proc.signalCode)atual.proc.kill('SIGKILL');
+    await atual.fim;
+  }
+  await apagar('.nc-pronta');
+  await apagar('.nc-ativa');
+  sala=null;
+}
+async function acompanhar(){
+  if(encerrando)return;
+  try{
+    const p=await pedido();
+    if(sala&&(sala.id!==p?.id||sala.terminou))await fecharSala();
+    if(p&&!sala&&!ocupado&&!encerrando){
+      ocupado=true;
+      try{
+        if(!whatsapp){
+          const page=await navegador();
+          await page.bringToFront();
+          await page.goto(inicio,{waitUntil:'domcontentloaded',timeout:20000}).catch(()=>{});
+        }
+        if(encerrando||(await pedido())?.id!==p.id)return;
+        await writeFile(perfil+'/.nc-ativa',p.id,{flag:'wx'});
+        const proc=spawn('/usr/bin/neko',['serve','--server.static','/var/www'],{stdio:'ignore',
+          env:{...process.env,NEKO_MEMBER_MULTIUSER_USER_PASSWORD:p.chave,
+            NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD:randomBytes(32).toString('hex')}});
+        const atual={proc,id:p.id};
+        sala=atual;
+        atual.fim=once(proc,'close').catch(()=>{}).then(()=>{atual.terminou=true;});
+      }finally{ocupado=false;}
+    }
+    if(sala&&!sala.pronta){
+      const ok=await fetch('http://127.0.0.1:8080/health',{signal:AbortSignal.timeout(1200)}).then(r=>r.ok,()=>false);
+      if(ok&&sala&&!encerrando){await writeFile(perfil+'/.nc-pronta','',{flag:'wx'});sala.pronta=true;}
+    }
+  }catch(e){console.error('[sala]',e.code||e.name);}
+  finally{if(!encerrando)setTimeout(acompanhar,800);}
+}
+
+// O socket privado não fornece URLs arbitrárias, cookies, comandos de teclado ou DevTools.
+async function executar(acao,dados){
+  const {remetente,destino,assunto,texto}=dados;
+  if(whatsapp){
+    if(!/^[1-9]\d{9,14}$/.test(dados.numero))return {estado:'erro'};
+    if(process.env.NC_WHATSAPP_WEB_NUMBER&&process.env.NC_WHATSAPP_WEB_NUMBER!==dados.numero)return {estado:'numero-incorreto'};
+    process.env.NC_WHATSAPP_WEB_NUMBER=dados.numero;
+    if(acao==='/conectar'||(acao==='/estado'&&!iniciado)){
+      iniciado=true;
+      iniciarWhatsAppWeb();
+    }
+    if(['/estado','/conectar'].includes(acao))return estadoWhatsAppWeb(true);
+    if(acao==='/grupos')return {grupos:await gruposWhatsAppWeb()};
+    if(acao==='/enviar'&&typeof texto==='string'&&typeof destino==='string'){
+      if(sala||await pedido())return {estado:'Feche a sala do WhatsApp antes de enviar.'};
+      return enviarWhatsAppWeb(destino,texto);
+    }
+    throw Error();
+  }
+  if(!remetente||!['/enviar','/verificar'].includes(acao))throw Error();
+  if(sala||await pedido())return {estado:'ocupado',mensagem:'O Outlook está em pareamento.'};
+  const base=await navegador();
+  if(acao==='/verificar'){
+    const local=new URL(base.url());
+    if(!['https://outlook.office.com','https://outlook.cloud.microsoft'].includes(local.origin)||!local.pathname.startsWith('/mail/')){
+      await abrirOutlook(base,inicio);
+    }
+    await verificarCaixa(base,remetente,{mesmaAba:true});
+    return {estado:'conectado',mensagem:'Caixa do Outlook conectada.'};
+  }
+  if(!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(destino)||!assunto||!texto)throw Error();
+  const page=await browser.newPage();
+  try{
+    const mensagem=dados.html?await enviarNaPagina(page,remetente,dados):
+      await enviarNoNavegador(page,{remetente,destino,assunto,texto});
+    return {estado:mensagem==='Outlook confirmou o envio.'?'conectado':'incerto',mensagem};
+  }finally{await page.close().catch(()=>{});}
+}
+const server=http.createServer(async(req,res)=>{
+  const responder=valor=>res.end(JSON.stringify(valor));
+  if(whatsapp&&ocupado&&req.url==='/estado'){req.resume();return responder(estadoWhatsAppWeb(true));}
+  if(ocupado||encerrando||req.method!=='POST')return responder({estado:'ocupado',mensagem:'Aguarde o Chromium terminar a operação.'});
+  ocupado=true;
+  try{
+    let corpo='';
+    req.setEncoding('utf8');
+    for await(const parte of req){corpo+=parte;if(corpo.length>4000000)throw Error();}
+    responder(await executar(req.url,JSON.parse(corpo)));
+  }catch(e){
+    console.error('[sessao]',e.code||e.name);
+    if(whatsapp)return responder({estado:req.url==='/enviar'?'Sem confirmação':'erro'});
+    responder({estado:'erro',mensagem:e.code==='LOGIN_MICROSOFT'?'A Microsoft solicitou login ou MFA. Abra o login no servidor.':
+      e.name==='TimeoutError'?'O Outlook demorou para responder. Verifique a sessão.':
+      'Não foi possível confirmar o Outlook ou o remetente. Verifique a conta no navegador do servidor.'});
+  }finally{ocupado=false;}
+});
+await fecharSala();
+await apagar('.mrh.sock');
+server.listen(socket);
+await once(server,'listening');
+await chmod(socket,0o600);
+void acompanhar();
+async function parar(){
+  if(encerrando)return;
+  encerrando=true;
+  server.close();
+  await fecharSala();
+  if(whatsapp)await fecharWhatsAppWeb();
+  await browser?.close().catch(()=>{});
+  process.exit(0);
+}
+process.on('SIGINT',parar);
+process.on('SIGTERM',parar);

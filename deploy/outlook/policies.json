@@ -18,9 +18,5 @@
   ],
   "DefaultPopupsSetting": 2,
   "AutofillAddressEnabled": false,
-  "AutofillCreditCardEnabled": false,
-  "RestoreOnStartup": 4,
-  "RestoreOnStartupURLs": [
-    "https://outlook.office.com/mail/0/"
-  ]
+  "AutofillCreditCardEnabled": false
 }

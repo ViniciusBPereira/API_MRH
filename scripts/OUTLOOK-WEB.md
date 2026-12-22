@@ -1,48 +1,76 @@
-# Conexões da Tratativa NC no Dokploy
+# Outlook e WhatsApp compartilhados no MRH
 
-O painel inicia uma janela temporária de Chromium em um serviço [n.eko com WebRTC](https://neko.m1k1o.net/docs/v3/installation). A Microsoft autentica o usuário nesse navegador Linux. A API volta a abrir o mesmo perfil em segundo plano para enviar cobranças. O WhatsApp usa seu próprio Chromium com QR Code. A imagem padrão dispensa VNC e o fluxo de Outlook dispensa um aplicativo próprio no Entra ID.
+O Compose existente outlook-login passa a executar dois serviços. Cada serviço mantém seu Chromium e o volume da respectiva conta. A sala n.eko dá controle remoto do navegador por até dez minutos. Fechar a sala pelo painel mantém o navegador em execução. O WhatsApp envia pelo cliente WhatsApp Web dentro do Chromium. O Outlook preenche o editor e aciona Enviar.
 
-## Preparar os volumes
+## 1. Hostinger
 
-Use apenas uma réplica da API e uma do serviço de login no mesmo host Docker. Evite sobreposição durante atualizações. Mantenha os volumes existentes e confirme os nomes reais no Dokploy. Não recrie um volume que já contém sessão.
+Em projetosqualidade.site → DNS / Nameservers, mantenha os registros atuais. Acrescente um A com nome whatsapp-nc, valor 147.93.71.126 e TTL 300, se esse ainda for o IPv4 da VPS. O registro login-nc continua atendendo o Outlook. No firewall da VPS mantenha UDP 56000–56010 e libere UDP 56011–56021 para o WebRTC do WhatsApp. Restrinja aos IPs da operação quando possível. A porta 8080 é interna.
 
-| Serviço | Caminho | Conteúdo |
-| --- | --- | --- |
-| API | /app/outlook-session | Perfil persistente do Outlook NC |
-| outlook-login | /perfil | Exatamente o mesmo volume Docker do Outlook NC |
-| API | /app/whatsapp-session | Perfil separado do WhatsApp |
+## 2. Dokploy → mrh_api → production → outlook-login
 
-O usuário de UID 1000 precisa ler e gravar nos dois volumes. Restrinja acesso e backups. Os perfis permitem agir nas contas autenticadas. Não monte a pasta inteira da API, o socket do Docker ou o diretório do WhatsApp no serviço de login. Mantenha versões compatíveis do Chromium nos dois contêineres.
+Feche as salas pelo painel e aguarde o fim dos envios. Use o Compose existente, no mesmo servidor da API. Mantenha uma réplica de cada serviço. Em General confira API_MRH, main, ./deploy/outlook/compose.yaml e Watch Paths deploy/outlook/**. Quando mudar código dos módulos de envio fora desse caminho, faça também o redeploy do Compose.
 
-## Criar o serviço de login
-
-1. No Dokploy, crie um serviço Compose a partir do repositório API_MRH com arquivo `deploy/outlook/compose.yaml`. O contexto de build é a pasta `deploy/outlook`. Defina somente as variáveis abaixo no Compose.
-2. Configure um subdomínio HTTPS exclusivo para o serviço `outlook-login`, porta interna 8080, com suporte a WebSocket. Restrinja o acesso ao administrador por rede privada, VPN ou controle de acesso do proxy. Não publique 8080 diretamente. Restrinja as portas UDP 56000 a 56010 aos endereços autorizados, se possível. O exemplo pressupõe IPv4 roteável e tráfego UDP permitido. Redes corporativas restritas podem exigir TURN.
-3. A sala só responde durante o pareamento. Fora desse período, o proxy poderá retornar 502. Não configure reinício com base em uma sondagem HTTP permanente. Mantenha o serviço isolado das redes de banco de dados e de administração da VPS.
+Em Environment confira os nomes reais dos volumes Docker montados no Backend. Preserve os valores já funcionais do Outlook. Com os nomes das capturas, o bloco fica assim
 
 ```dotenv
-OUTLOOK_IP_PUBLICO=<IPv4 público da VPS>
-OUTLOOK_VOLUME=<nome exato do volume Docker do Outlook NC da API>
+OUTLOOK_IP_PUBLICO=147.93.71.126
+OUTLOOK_VOLUME=qualidade-outlook-session
+WHATSAPP_VOLUME=qualidade-whatsapp-session
 ```
 
-## API e frontend
+Salve e faça Deploy. Antes de iniciar as sessões, aplique o passo 3 para que o Backend antigo libere os perfis. Em Domains mantenha outlook-login → login-nc.projetosqualidade.site e adicione whatsapp-login → whatsapp-nc.projetosqualidade.site. Nos dois, use Path /, Internal Path /, Strip Path desligado, Container Port 8080, HTTPS ligado e Let's Encrypt. Se faltar o segundo serviço, atualize a lista após o deploy. Faça Redeploy após salvar os domínios. Fora da janela temporária o serviço web da sala fica fechado.
 
-Acrescente na **API** a URL da sala criada, usando somente a origem HTTPS. O endereço abaixo é ilustrativo.
+## 3. Backend → Environment
+
+Edite apenas as chaves abaixo. Não apague as outras variáveis nem duplique linhas.
 
 ```dotenv
-NC_OUTLOOK_ROOM_URL=https://login-nc.example.com
+MRH_SESSOES_COMPARTILHADAS=true
+NC_OUTLOOK_ROOM_URL=https://login-nc.projetosqualidade.site
+NC_WHATSAPP_ROOM_URL=https://whatsapp-nc.projetosqualidade.site
+NC_OUTLOOK_WEB=true
+NC_OUTLOOK_PROFILE=/app/outlook-session
+NC_WHATSAPP_WEB=true
+NC_WHATSAPP_WEB_SESSION=/app/whatsapp-session
+IGESP_EMAIL_MODO=desligado
+NC_EMAIL_AUTO=false
+NC_WHATSAPP_AUTO=false
 ```
 
-Mantenha NC_OUTLOOK_WEB=true, NC_OUTLOOK_PROFILE=/app/outlook-session, NC_OUTLOOK_ACCOUNT com o remetente autorizado e NC_OUTLOOK_OPERATOR_EMAIL com o e-mail do administrador responsável. Preserve NC_WHATSAPP_WEB=true, NC_WHATSAPP_WEB_SESSION=/app/whatsapp-session e NC_WHATSAPP_WEB_NUMBER com DDI, DDD e número, somente dígitos. O frontend mantém VITE_API_BASE=https://api-info.xyz/api.
+Mantenha NC_OUTLOOK_ACCOUNT, NC_OUTLOOK_OPERATOR_EMAIL e NC_WHATSAPP_WEB_NUMBER com os valores atuais. Use o número com DDI e DDD, só dígitos. Preserve os volumes atuais, inclusive o antigo do IGESP. Salve e faça Redeploy no Backend. O Frontend continua com VITE_API_BASE=https://api-info.xyz/api e precisa do build atualizado. Nunca coloque segredos no frontend. Em mudanças de versão, aguarde o fim dos deploys antes de usar as salas.
 
-## Conectar e conferir
+## 4. Verificação em Administração
 
-1. Em **Administração → Outlook**, primeiro use **Verificar sessão salva**. Se precisar autenticar, selecione **Iniciar login no servidor**. Aguarde a sala ficar pronta. A chave é exclusiva da sessão que iniciou o processo.
-2. Abra a sala em outra aba. Use o nome Operador e a chave temporária do painel para entrar no n.eko. Assuma o controle do Chromium. Verifique que o endereço no Chromium é da Microsoft ou do provedor de identidade da empresa. Digite a senha corporativa somente ali. Faça o MFA e escolha manter a sessão iniciada se permitido.
-3. A sala transmite o navegador inteiro, inclusive a caixa depois do login. Não compartilhe a chave. Assim que a caixa abrir, volte ao painel original e clique em **Finalizar e verificar conta**. A API aguarda o Chromium fechar e verifica o remetente no perfil salvo. O envio fica bloqueado durante o pareamento. Fechar a aba não encerra a sala. Use **Fechar janela** para cancelar. O limite é de dez minutos. Fechar a sala não revoga o login da Microsoft.
-4. Em **Administração → WhatsApp**, clique em **Conectar WhatsApp** caso necessário. No celular do número autorizado, abra **Aparelhos conectados → Conectar um aparelho** e leia o QR Code. Aguarde a confirmação. Para revogar, desconecte o aparelho no celular.
-5. Em uma auditoria de teste, escolha **Enviar pelo painel** e informe somente destinatários autorizados. Confira recebimento e Itens Enviados antes de repetir qualquer envio sem confirmação. Reinicie a API e confira novamente os dois canais.
+1. Em Outlook, use Iniciar login no servidor. Entre na sala como Operador com a chave temporária. Confira o endereço da Microsoft, autentique-se e conclua o MFA se solicitado. Com a caixa aberta, volte ao painel e escolha Finalizar e verificar conta. Aguarde a confirmação do remetente.
+2. Em WhatsApp, use Abrir sala do WhatsApp → Entrar no n.eko. Leia o QR com o celular da operação se solicitado. Também é possível ler o QR direto no painel. Aguarde a conexão e escolha Fechar sala e liberar envios.
+3. Depois de fechar cada sala, use Enviar teste para mim e confirme. Este teste envia uma mensagem real para a própria conta configurada. Confira Itens Enviados e a caixa de entrada ou a conversa consigo mesmo. Em caso de dúvida, confira o histórico antes de repetir.
+4. No GESP, somente um gestor pode usar Enviar pelo Outlook da plataforma. O botão envia para a lista da conferência e pede confirmação. O disparo após importação continua desligado. Evite usar o GESP como teste.
 
-Se a sala não iniciar, confira o volume compartilhado, UID, logs dos serviços e rede. Não remova arquivos de bloqueio com o Chromium ativo. Se a empresa exigir dispositivo gerenciado ou proibir sessão persistente, solicite orientação à TI. A sessão pode expirar e exigir novo login. Alterações nas páginas do Outlook e WhatsApp Web também podem exigir manutenção.
+## Automações
 
-O envio é disparado pela ação de cobrança. Os agendamentos continuam como configurados. NC_EMAIL_AUTO=false, NC_WHATSAPP_AUTO=false e IGESP_EMAIL_MODO=desligado preservam o cenário informado. O IGESP tem conta e perfil independentes. O pareamento legado do IGESP requer a opção de build descrita em OUTLOOK-IGESP.md.
+NC, cobranças, links de auditoria, avisos configurados, GESP e check-in de Eventos usam os canais compartilhados nas ações integradas. Uma rotina externa que abre seu próprio navegador ou usa SMTP precisa ser adaptada. O executor autorizado deve chamar POST /api/automation-agent/runs/{id}/mensagens com sua autenticação Bearer existente, durante a execução ativa. Não distribua o token do executor aos scripts. Exemplo de corpo para e-mail
+
+```json
+{
+  "instance_id": "<UUID da instância ativa>",
+  "pedido": "<UUID único da mensagem>",
+  "canal": "email",
+  "destino": "destinatario@example.org",
+  "assunto": "Resumo da execução",
+  "texto": "Execução concluída."
+}
+```
+
+Para WhatsApp, use canal whatsapp e destino com DDI em dígitos, sem assunto. Guarde o pedido por mensagem e execução. Um pedido já registrado retorna 409, impedindo novo disparo. Em falha ou timeout, verifique o resultado antes de repetir. A fila de cada canal é em memória. Evite deploys durante envios.
+
+## Se algo falhar
+
+A Microsoft ainda pode pedir login ou MFA por expiração, reinício ou política da empresa. O WhatsApp também pode revogar o vínculo. Não exclua os perfis nem remova bloqueios com o Chromium em execução. Para conferir a comunicação, no terminal do Backend use
+
+```sh
+ls -l /app/outlook-session/.mrh.sock /app/whatsapp-session/.mrh.sock
+```
+
+Os dois arquivos devem ser sockets disponíveis para o usuário da API (UID 1000). Se faltarem, confira os dois contêineres, os nomes dos volumes externos e o servidor. Para consultar os registros de cada serviço, em seu terminal use `tail -n 40 /var/log/neko/chromium.log`. O acesso à sala dá controle da conta. Nunca exponha o perfil, o socket, chaves, QR ou portas de depuração. Se a sala ficar acessível após encerrar, pare o Compose e verifique os registros.
+
+Para reverter, pare o Compose, restaure as versões anteriores do Backend e do Compose e retire MRH_SESSOES_COMPARTILHADAS do Backend antes de reiniciar. Preserve os volumes.

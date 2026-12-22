@@ -1,8 +1,8 @@
 services:
   outlook-login:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: deploy/outlook/Dockerfile
     restart: unless-stopped
     stop_grace_period: 45s
     shm_size: 1gb
@@ -18,7 +18,30 @@ services:
       NEKO_DESKTOP_SCREEN: 1280x900@20
       NEKO_MEMBER_PROVIDER: multiuser
       NEKO_PLUGINS_ENABLED: "false"
+  whatsapp-login:
+    build:
+      context: ../..
+      dockerfile: deploy/outlook/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 45s
+    shm_size: 1gb
+    expose:
+      - "8080"
+    ports:
+      - "56011-56021:56011-56021/udp"
+    volumes:
+      - whatsapp:/perfil
+    environment:
+      MRH_CANAL: whatsapp
+      NEKO_WEBRTC_EPR: 56011-56021
+      NEKO_WEBRTC_NAT1TO1: "${OUTLOOK_IP_PUBLICO:?Informe o IPv4 público da VPS}"
+      NEKO_DESKTOP_SCREEN: 1280x900@20
+      NEKO_MEMBER_PROVIDER: multiuser
+      NEKO_PLUGINS_ENABLED: "false"
 volumes:
+  whatsapp:
+    external: true
+    name: "${WHATSAPP_VOLUME:-qualidade-whatsapp-session}"
   outlook:
     external: true
     name: "${OUTLOOK_VOLUME:?Informe o nome do volume Docker da API}"

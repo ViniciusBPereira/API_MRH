@@ -1,3 +1,4 @@
+import {compartilhada,filaSerial,outlookCentral} from './sessao-central.js';
 import {urlSala,emPareamento,consultarSala,iniciarSala,encerrarSala} from './sala-outlook.js';
 import {access,mkdir,lstat} from 'node:fs/promises';
 import path from 'node:path';
@@ -39,7 +40,7 @@ function atualizar(atual,estado,mensagem){
 export function estadoOutlook(){
   if(!outlookAtivo())return {ativo:false};
   const estado=conexao?.estado||'desconectado';
-  return {ativo:true,estado,mensagem:conexao?.mensagem,permiteSala:Boolean(urlSala())};
+  return {ativo:true,...(compartilhada()?{central:true}:{}),estado,mensagem:conexao?.mensagem,permiteSala:Boolean(urlSala())};
 }
 
 export async function fecharOutlook(){
@@ -78,6 +79,12 @@ export async function finalizarPareamento(dono,cancelar){
   return cancelar?estadoOutlook():conectarOutlook(dono);
 }
 
+const filaEmail=filaSerial();
+async function verificarCentral(atual){
+  const resposta=await filaEmail(()=>outlookCentral('verificar'));
+  if(conexao===atual)atualizar(atual,resposta.estado==='conectado'?'conectado':'erro',resposta.mensagem);
+}
+
 export async function conectarOutlook(dono){
   if(!outlookAtivo()||!perfilValido())return {ativo:outlookAtivo(),estado:'erro',mensagem:'Configure a conta e o perfil dedicado do Outlook.'};
   if(ocupado)return {...estadoOutlook(true),mensagem:'Aguarde o envio em andamento para conectar.'};
@@ -90,6 +97,10 @@ export async function conectarOutlook(dono){
   }finally{ocupado=false;}
   const atual={estado:'abrindo',mensagem:'Abrindo o navegador dedicado do Outlook.'};
   conexao=atual;
+  if(compartilhada()){
+    atual.trabalho=verificarCentral(atual);
+    return estadoOutlook();
+  }
   atual.trabalho=(async()=>{
     await mkdir(perfilConfigurado(),{recursive:true,mode:0o700});
     let verificador;
@@ -294,7 +305,7 @@ async function verificarRemetenteNoEditor(page,remetente){
   await correto.dispose();
 }
 
-async function verificarCaixa(page,remetente,{mesmaAba=false}={}){
+export async function verificarCaixa(page,remetente,{mesmaAba=false}={}){
   try{await verificarConta(page,remetente);return;}catch{validarPagina(page);}
   const editor=mesmaAba?page:await page.browser().newPage();
   try{
@@ -317,7 +328,7 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   await abrirOutlook(page,origem+'/mail/0/');
   let contaConfirmada=false;
   try{await verificarConta(page,remetente);contaConfirmada=true;}catch{validarPagina(page);}
-  const url=new URL('/mail/0/deeplink/compose',origem);
+  const url=new URL('/mail/0/deeplink/compose',new URL(page.url()).origin);
   url.search=new URLSearchParams({to:destino,subject:assunto});
   await abrirOutlook(page,url.href);
   validarPagina(page);
@@ -371,7 +382,18 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   }finally{await botao.dispose().catch(()=>{});}
 }
 
-export async function enviarEmailOutlook(destino,assunto,texto){
+export function enviarEmailOutlook(destino,assunto,texto,formato={}){
+  return filaEmail(async()=>{
+    if(!compartilhada())return enviarLocal(destino,assunto,texto);
+    if(!outlookAtivo()||!perfilValido())return 'Configure a sessão central do Outlook.';
+    if(await emPareamento())return 'O Outlook está em pareamento.';
+    const result=await outlookCentral('enviar',{destino,assunto,texto,html:formato.html,trechos:formato.trechos});
+    if(result.estado==='erro'&&conexao)atualizar(conexao,'erro',result.mensagem);
+    return result.mensagem;
+  });
+}
+
+async function enviarLocal(destino,assunto,texto){
   if(!outlookAtivo())return 'Envio pelo Outlook do servidor desativado.';
   const remetente=emailConfigurado(),perfil=perfilConfigurado();
   if(!perfilValido())return 'Configure NC_OUTLOOK_ACCOUNT e o volume em NC_OUTLOOK_PROFILE.';

@@ -37,7 +37,7 @@ app.use('/api/regulatorio',regulatorios);
 app.use('/api/automations',automations);
 // The platform router authenticates every route below, including unknown paths.
 app.use('/api/rondas',permit('rondas'),(req,res,next)=>req.path.startsWith('/export')?permit('rondas','export')(req,res,next):next(),rondas);
-const eventActions={listar:'view',definirPresenca:'checkin',registrarWhatsappAberto:'checkin',adicionarConvidado:'manage',adicionarConvidadosLote:'manage',importarConvidadosPlanilha:'manage',editarConvidado:'manage',excluirConvidado:'manage',adicionarGerente:'manage',editarGerente:'manage',excluirGerente:'manage',editarEvento:'manage'};
+const eventActions={listar:'view',definirPresenca:'checkin',enviarWhatsappGerente:'checkin',registrarWhatsappAberto:'checkin',adicionarConvidado:'manage',adicionarConvidadosLote:'manage',importarConvidadosPlanilha:'manage',editarConvidado:'manage',excluirConvidado:'manage',adicionarGerente:'manage',editarGerente:'manage',excluirGerente:'manage',editarEvento:'manage'};
 app.post('/api/eventos/presencas',permit('eventos'),(req,res,next)=>{
   const feature=eventActions[req.body.acao];
   if(!feature) return res.status(400).json({mensagem:'Ação desconhecida.'});

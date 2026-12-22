@@ -1,3 +1,5 @@
+import {compartilhada} from './sessao-central.js';
+import {enviarEmailOutlook} from './outlook-web.js';
 import {createHmac,randomUUID} from 'node:crypto';
 import pool from '../../config/db.js';
 import {adminOnly,permit} from '../../platform/auth.js';
@@ -45,7 +47,7 @@ export function rotasAvisos(router){
     if(!webPronto())return res.status(409).json({mensagem:'Conecte o WhatsApp de teste pelo QR Code antes de enviar.'});
     const assunto='Teste de envio · Tratativa NC';
     const texto='Mensagem de teste da plataforma local de Tratativa NC. Nenhuma auditoria foi cobrada.';
-    const [porEmail,porWhatsApp]=await Promise.all([enviarEmail(email,assunto,texto),enviarWhatsAppWeb(whatsapp,texto)]);
+    const [porEmail,porWhatsApp]=await Promise.all([(compartilhada()?enviarEmailOutlook:enviarEmail)(email,assunto,texto),enviarWhatsAppWeb(whatsapp,texto)]);
     res.json({email:porEmail,whatsapp:porWhatsApp.estado});
   });
   router.put('/avisos-whatsapp',cobrar,tratar,async(req,res)=>{

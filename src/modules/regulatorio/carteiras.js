@@ -1,3 +1,5 @@
+import {compartilhada} from './sessao-central.js';
+import {salaWhatsApp} from './sala-outlook.js';
 import pool from '../../config/db.js';
 import {adminOnly,permit} from '../../platform/auth.js';
 import {configuracaoWhatsApp,enviarWhatsApp} from './whatsapp.js';
@@ -19,10 +21,33 @@ function estadoLote(resultado,criado){
 }
 
 export function carteiras(router){
-  router.get('/whatsapp-web',cobrar,(req,res)=>res.set('Cache-Control','no-store').json(estadoWhatsAppWeb(req.user.role==='admin')));
-  router.post('/whatsapp-web/conectar',adminOnly,(_req,res)=>{
-    iniciarWhatsAppWeb();
-    res.set('Cache-Control','no-store').json(estadoWhatsAppWeb(true));
+  const permiteSala=()=>compartilhada()&&webAtivo()&&Boolean(salaWhatsApp.urlSala());
+  async function status(req,res){
+    const admin=req.user.role==='admin';
+    const dados=estadoWhatsAppWeb(admin);
+    if(admin&&permiteSala()){
+      dados.permiteSala=true;
+      dados.sala=await salaWhatsApp.consultarSala(req.sessionId);
+    }
+    res.set('Cache-Control','no-store').json(dados);
+  }
+  router.get('/whatsapp-web',cobrar,status);
+  router.post('/whatsapp-web/conectar',adminOnly,async(req,res)=>{
+    if(compartilhada())await iniciarWhatsAppWeb();else iniciarWhatsAppWeb();
+    return status(req,res);
+  });
+  router.post('/whatsapp-web/parear',adminOnly,async(req,res)=>{
+    if(!permiteSala())return res.sendStatus(404);
+    try{
+      await iniciarWhatsAppWeb();
+      await salaWhatsApp.iniciarSala(req.sessionId);
+    }catch{return res.status(409).json({mensagem:'Confira a disponibilidade do perfil do WhatsApp.'});}
+    return status(req,res);
+  });
+  router.post('/whatsapp-web/finalizar',adminOnly,async(req,res)=>{
+    if(!permiteSala())return res.sendStatus(404);
+    if(!await salaWhatsApp.encerrarSala(req.sessionId))return res.status(409).json({mensagem:'Sala ocupada. Confira a sessão do administrador.'});
+    return status(req,res);
   });
   router.get('/whatsapp-web/grupos',adminOnly,async(_req,res)=>res.json(await gruposWhatsAppWeb()));
 

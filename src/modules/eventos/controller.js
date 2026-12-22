@@ -1,3 +1,5 @@
+import {compartilhada} from '../regulatorio/sessao-central.js';
+import {webPronto,enviarWhatsAppWeb} from '../regulatorio/whatsapp-web.js';
 import { randomUUID } from 'node:crypto';
 import pool from '../../config/db.js';
 const limparTexto = (valor, limite = 180) =>
@@ -246,7 +248,7 @@ function aplicarAcao(
     case "listar": {
       return {
         alterou: false,
-        data: resumoPublico(estado),
+        data: {...resumoPublico(estado),whatsappCentral:compartilhada()},
       };
     }
 
@@ -670,6 +672,7 @@ function aplicarAcao(
 
     
 
+    case "enviarWhatsappGerente":
     case "registrarWhatsappAberto": {
       const atual = convidadoPorId(
         estado,
@@ -707,6 +710,17 @@ function aplicarAcao(
         );
       }
 
+      if(acao==='enviarWhatsappGerente'){
+        if(!compartilhada())throw new ErroValidacao(409,'Sessões compartilhadas desativadas.');
+        if(!webPronto())throw new ErroValidacao(503,'WhatsApp da plataforma desconectado.');
+        if(atual.avisoCentral===atual.arrivedAt)throw new ErroValidacao(409,'Aviso já solicitado para esta chegada. Confira o WhatsApp antes de repetir.');
+        const hora=new Date(atual.arrivedAt).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});
+        const texto=['GRUPO GPS | CHECK-IN','','Olá, '+gerente.name+'!','',
+          'O cliente '+atual.name+', da empresa '+(atual.clientGroup||atual.detail||'não informada')+', chegou ao evento '+(estado.eventTitle||'Grupo GPS')+' às '+hora+'.','','Recepção Grupo GPS.'].join('\n');
+        atual.avisoCentral=atual.arrivedAt;
+        registrarHistorico(estado,req,'aviso_whatsapp_solicitado',{guestId:id,managerId:gerente.id});
+        return {alterou:true,aviso:{telefone:gerente.phone,texto}};
+      }
       atual.noticeOpenedAt =
         new Date().toISOString();
 
@@ -887,6 +901,10 @@ export async function presence(req,res) {
       await client.query("UPDATE platform_events SET state=$1,updated_at=now() WHERE id='principal'",[JSON.stringify(state)]);
     }
     await client.query('COMMIT');
+    if(result.aviso){
+      const entrega=await enviarWhatsAppWeb(result.aviso.telefone,result.aviso.texto);
+      return res.json({sucesso:true,data:{resultado:entrega.estado},revision:state.revision});
+    }
     res.status(result.status || 200).json({sucesso:true,data:result.data,revision:state.revision});
   }catch(error){
     await client.query('ROLLBACK');

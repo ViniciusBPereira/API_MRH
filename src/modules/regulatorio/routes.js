@@ -1,3 +1,5 @@
+import {compartilhada} from './sessao-central.js';
+import {enviarEmailOutlook} from './outlook-web.js';
 import {sincronizarNC} from './sincronizacao.js';
 import {Router} from 'express';
 import {carteiras} from './carteiras.js';
@@ -103,12 +105,17 @@ regulatorios.post('/:id/cobrar',permit('regulatorio','cobrar'),async(req,res)=>{
  if(!uuid.test(pedido)||typeof destino!=='string'||destino.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(destino)||/[<>,;\r\n]/.test(destino)||
  typeof mensagem!=='string'||!mensagem.trim()||mensagem.length>5000)return res.status(400).json({mensagem:'Informe um endereço de e-mail e uma mensagem de até 5.000 caracteres.'});
  const {NC_SMTP_HOST:host,NC_SMTP_FROM:from,NC_SMTP_USER:user,NC_SMTP_PASS:pass}=process.env;
- if(!host||!from)return res.status(503).json({mensagem:'O servidor de e-mail do Regulatório ainda não foi configurado. Solicite a configuração SMTP ao administrador.'});
+ if(!compartilhada()&&(!host||!from))return res.status(503).json({mensagem:'O servidor de e-mail do Regulatório ainda não foi configurado. Solicite a configuração SMTP ao administrador.'});
  const n=(await pool.query("SELECT numero,contrato,pergunta FROM reg_nc WHERE id=$1 AND presente AND estado<>'Tratada'",[req.params.id])).rows[0];
  if(!n)return res.status(409).json({mensagem:'A cobrança requer uma NC aberta na origem.'});
  const evento={destino,mensagem,resultado:'Aguardando confirmação'};
  const saved=await pool.query("INSERT INTO reg_nc_evento(id,nc,autor,tipo,detalhe) VALUES($1,$2,$3,'Cobrança',$4) ON CONFLICT(id) DO NOTHING RETURNING id",[pedido,req.params.id,req.user.id,JSON.stringify(evento)]);
  if(!saved.rowCount)return res.status(409).json({mensagem:'Essa solicitação já foi registrada. Confira o histórico antes de repetir.'});
+ if(compartilhada()){
+   evento.resultado=await enviarEmailOutlook(destino,'Tratativa NC · PF - Auditoria '+n.numero,[n.contrato,n.pergunta,'',mensagem.trim()].join('\n'));
+   await pool.query('UPDATE reg_nc_evento SET detalhe=$1 WHERE id=$2',[JSON.stringify(evento),pedido]);
+   return res.status(evento.resultado==='Outlook confirmou o envio.'?200:502).json({mensagem:evento.resultado});
+ }
  const port=Number(process.env.NC_SMTP_PORT||587);
  const mail=nodemailer.createTransport({host,port,secure:port===465,requireTLS:port!==465,auth:user?{user,pass}:undefined,connectionTimeout:10000,socketTimeout:20000});
  try{await mail.sendMail({from,to:destino,subject:'Tratativa NC · PF - Auditoria '+n.numero,text:[n.contrato,n.pergunta,'',mensagem.trim()].join('\n')});evento.resultado='Aceita pelo servidor de e-mail';}

@@ -1,16 +1,37 @@
+import {salaWhatsApp} from './sala-outlook.js';
+import {compartilhada,solicitar,filaSerial} from './sessao-central.js';
+const filaWhatsApp=filaSerial();
 let cliente;
 let estado='desconectado';
 let qr;
-let iniciando;
+let iniciando,timer;
+function remoto(acao,dados={}){
+  const perfil=process.env.NC_WHATSAPP_WEB_SESSION;
+  if(!perfil)return Promise.reject(Error('Perfil ausente'));
+  return solicitar(acao,{...dados,numero:process.env.NC_WHATSAPP_WEB_NUMBER},perfil);
+}
+async function sincronizar(acao){
+  try{
+    const dados=await remoto(acao);
+    estado=dados.estado||'erro';qr=dados.qr;
+  }catch{estado='erro';qr=null;}
+}
+function acompanhar(){
+  if(timer)return;
+  timer=setInterval(()=>sincronizar('estado'),3500);
+  timer.unref();
+}
+
 
 export const webAtivo=()=>process.env.NC_WHATSAPP_WEB==='true';
-export const webPronto=()=>webAtivo()&&estado==='pronto';
+export const webPronto=()=>webAtivo()&&estado==='pronto'&&!salaWhatsApp.aberta();
 
 export function estadoWhatsAppWeb(mostrarQr=false){
   return {ativo:webAtivo(),estado,...(mostrarQr&&estado==='parear'?{qr}:{})};
 }
 
 export async function fecharWhatsAppWeb(){
+  clearInterval(timer);timer=null;
   const atual=cliente;
   cliente=null;
   qr=null;
@@ -19,6 +40,10 @@ export async function fecharWhatsAppWeb(){
 }
 
 export function iniciarWhatsAppWeb(){
+  if(compartilhada()&&webAtivo()){
+    acompanhar();
+    return sincronizar('conectar');
+  }
   if(!webAtivo()||iniciando||['iniciando','parear','pronto'].includes(estado))return;
   estado='iniciando';
   iniciando=(async()=>{
@@ -35,7 +60,7 @@ export function iniciarWhatsAppWeb(){
       webVersionCache:{type:'none'},
       puppeteer:{
         executablePath:process.env.NC_WHATSAPP_WEB_CHROMIUM||'/usr/bin/chromium',
-        headless:true,args:['--no-sandbox','--disable-dev-shm-usage']
+        headless:process.env.MRH_CANAL!=='whatsapp',defaultViewport:null,pipe:true,args:['--no-sandbox','--disable-dev-shm-usage']
       }
     });
     cliente=atual;
@@ -71,14 +96,24 @@ export function iniciarWhatsAppWeb(){
 
 export async function gruposWhatsAppWeb(){
   if(!webPronto())return [];
+  if(compartilhada())return (await remoto('grupos')).grupos||[];
   const chats=await cliente.getChats();
   return chats.filter(chat=>chat.isGroup).map(chat=>({id:chat.id._serialized,nome:chat.name}));
 }
 
-export async function enviarWhatsAppWeb(destino,texto){
+export function enviarWhatsAppWeb(destino,texto){
+  return filaWhatsApp(()=>enviarAgora(destino,texto));
+}
+
+async function enviarAgora(destino,texto){
   if(!webPronto())return {estado:'WhatsApp desconectado'};
   try{
+    if(compartilhada()){
+      if(await salaWhatsApp.emPareamento())return {estado:'Feche a sala do WhatsApp antes de enviar.'};
+      return await remoto('enviar',{destino,texto});
+    }
     const conta=cliente.info?.wid;
+    if(conta?.user!==process.env.NC_WHATSAPP_WEB_NUMBER)return {estado:'Número da operação divergente'};
     const chat=/@g\.us$/.test(destino)?destino:
       destino===conta?.user?conta._serialized:(await cliente.getNumberId(destino))?._serialized;
     if(!chat)return {estado:'Número indisponível no WhatsApp'};

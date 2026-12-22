@@ -1,3 +1,5 @@
+import {compartilhada} from '../regulatorio/sessao-central.js';
+import {enviarEmailOutlook} from '../regulatorio/outlook-web.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,7 +9,7 @@ import { permit } from '../../platform/auth.js';
 import { tipos } from './comparar.js';
 import { ENVIADO, enviarLoteOutlook } from './outlook.js';
 
-// Independente da Tratativa NC: usa apenas variáveis IGESP_* e módulos desta pasta.
+// O modo compartilhado usa a conta da plataforma e preserva os destinatários do GESP.
 
 // Ao concluir uma conferência, envia a visão geral por e-mail a todos os usuários
 // ativos com acesso ao GESP. Roda após a resposta da importação, sem agendador.
@@ -240,6 +242,14 @@ async function entregarTodas(modo, destinatarios, dados) {
     try { mensagens.push({ email, mensagem: montarMensagem({ nome, ...dados }) }); }
     catch { mensagens.push({ email, erro: 'Não foi possível gerar o e-mail.' }); }
   }
+  if(modo==='compartilhado'){
+    const resultados=[];
+    for(const {email,mensagem,erro} of mensagens){
+      const detalhe=erro||await enviarEmailOutlook(email,mensagem.assunto,mensagem.texto,mensagem);
+      resultados.push({email,ok:detalhe===ENVIADO,detalhe});
+    }
+    return resultados;
+  }
   if (modo === 'outlook-web') {
     const prontas = mensagens.filter(m => m.mensagem);
     const detalhes = prontas.length ? await enviarOutlook(prontas.map(({ email, mensagem }) => ({ destino: email, ...mensagem }))) : [];
@@ -297,7 +307,7 @@ export async function prepararMensagem(conferenciaId, autor) {
 export async function notificarConferencia(conferenciaId, autor, pedido = randomUUID()) {
   const conferencia = await carregarConferencia(conferenciaId);
   if (!conferencia) return null;
-  const modo = modoEnvio();
+  const modo = compartilhada()&&modoEnvio()!=='arquivo'?'compartilhado':modoEnvio();
   const registrado = await pool.query(`INSERT INTO igesp_envios(id,conferencia_id,usuario_id,modo)
     VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING RETURNING id`, [pedido, conferencia.id, autor.id, modo]);
   if (!registrado.rowCount) return null;
@@ -322,7 +332,7 @@ export function notificarEmSegundoPlano(conferenciaId, autor) {
 // Registrar depois do aceite do termo e do igesp.param('id') em routes.js.
 export function notificacoes(router) {
   router.get('/destinatarios', async (_req, res) => {
-    res.json({ modo: modoEnvio(), teste: Boolean(destinoDeTeste()), destinatarios: await listarDestinatarios() });
+    res.json({ central:compartilhada(), modo: modoEnvio(), teste: Boolean(destinoDeTeste()), destinatarios: await listarDestinatarios() });
   });
 
   router.get('/conferencias/:id/envios', async (req, res) => {

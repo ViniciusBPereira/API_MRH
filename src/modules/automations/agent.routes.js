@@ -1,3 +1,4 @@
+import {mensagemDaExecucao} from './mensagens.js';
 import { openInput } from './input.js';
 import { safeHealth,safeTelemetry } from './observability.js';
 import { hasPermission } from '../../platform/catalog.js';
@@ -16,6 +17,7 @@ agentRoutes.use(async(req,res,next)=>{
  const agent=(await pool.query('SELECT * FROM automation_agents WHERE token_hash=$1 AND enabled=true',[createHash('sha256').update(token).digest('hex')])).rows[0];
  if(!agent)return res.sendStatus(403);req.agent=agent;next();
 });
+agentRoutes.post('/runs/:id/mensagens',mensagemDaExecucao);
 agentRoutes.post('/runs/:id/preview',acceptPreview);
 agentRoutes.post('/disconnect',async(req,res)=>{
  if(!uuid(req.body.instance_id)||req.agent.instance_id!==req.body.instance_id)return res.sendStatus(409);

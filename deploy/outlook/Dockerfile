@@ -1,11 +1,23 @@
+FROM node:22-bookworm-slim AS deps
+WORKDIR /opt/mrh
+ENV PUPPETEER_SKIP_DOWNLOAD=true
+COPY package*.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
 FROM ghcr.io/m1k1o/neko/chromium:3.2.0
 USER root
-COPY policies.json /etc/chromium/policies/managed/policies.json
-COPY janela.sh /usr/local/bin/janela.sh
-RUN sed -i 's/\r$//' /usr/local/bin/janela.sh && \
-    sed -i '/^command=.*chromium/,/^stopsignal=/{ /^stopsignal=/!d; }' /etc/neko/supervisord/chromium.conf && \
-    sed -i '/^\[program:chromium\]/a command=/usr/bin/chromium --no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check --password-store=basic --start-maximized --user-data-dir=/perfil https://outlook.office.com/mail/0/' /etc/neko/supervisord/chromium.conf && \
-    grep -q '^command=/usr/bin/chromium ' /etc/neko/supervisord/chromium.conf && \
-    test -x /usr/bin/supervisord && test "$(id -u neko)" = 1000
+COPY --from=deps /usr/local/bin/node /usr/local/bin/node
+COPY --from=deps /opt/mrh /opt/mrh
+COPY src/modules/regulatorio/ /opt/mrh/regulatorio/
+COPY src/modules/igesp/outlook.js /opt/mrh/igesp/outlook.js
+COPY deploy/outlook/policies.json /etc/chromium/policies/managed/policies.json
+COPY deploy/outlook/servico.mjs /opt/mrh/
+RUN sed -i '/^command=.*chromium/,/^stopsignal=/{ /^stopsignal=/!d; }' /etc/neko/supervisord/chromium.conf && \
+    sed -i '/^\[program:chromium\]/a command=/usr/local/bin/node /opt/mrh/servico.mjs' /etc/neko/supervisord/chromium.conf && \
+    sed -i '/^\[program:neko\]/a autostart=false' /etc/neko/supervisord.conf && \
+    sed -i '/^stopsignal=INT/a killasgroup=true' /etc/neko/supervisord/chromium.conf && \
+    grep -q '^autostart=false' /etc/neko/supervisord.conf && \
+    grep -q '^command=/usr/local/bin/node' /etc/neko/supervisord/chromium.conf && \
+    test "$(id -u neko)" = 1000 && node --version
 HEALTHCHECK NONE
-CMD ["sh","/usr/local/bin/janela.sh"]
+CMD ["/usr/bin/supervisord","-c","/etc/neko/supervisord.conf"]

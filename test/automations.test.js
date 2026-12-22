@@ -84,6 +84,17 @@ test('agent lease prevents duplicate agents and pause waits for executor confirm
  assert.equal((await request('/automation-agent/poll',agentToken,{instance_id:randomUUID(),platform:'windows'})).status,409);
  assert.equal((await request(`/automation-agent/runs/${runId}/report`,agentToken,{instance_id:randomUUID(),status:'running'})).status,409);
  assert.equal((await request(`/automation-agent/runs/${runId}/report`,agentToken,{instance_id:instance,status:'running'})).status,204);
+ const endpoint='/automation-agent/runs/'+runId+'/mensagens';
+ const body={pedido:randomUUID(),instance_id:instance,canal:'email',destino:'teste@example.test',assunto:'Teste',texto:'Teste'};
+ process.env.MRH_SESSOES_COMPARTILHADAS='true';
+ process.env.NC_OUTLOOK_WEB='true';
+ try{
+   assert.equal((await request(endpoint,null,body)).status,401);
+   assert.equal((await request(endpoint,agentToken,{...body,instance_id:randomUUID()})).status,409);
+   assert.equal((await request(endpoint,agentToken,{...body,destino:'a@a.co,b@b.co'})).status,400);
+   assert.equal((await request(endpoint,agentToken,body)).status,502);
+   assert.equal((await request(endpoint,agentToken,body)).status,409);
+ }finally{delete process.env.MRH_SESSOES_COMPARTILHADAS;delete process.env.NC_OUTLOOK_WEB;}
  await request(`/automations/${automationId}/pause`,admin,{});
  const paused=await request('/automation-agent/poll',agentToken,{instance_id:instance,platform:'windows'});assert.equal(paused.data.runs[0].desired_state,'paused');assert.equal(paused.data.runs[0].status,'running');
  assert.equal((await request(`/automation-agent/runs/${runId}/report`,agentToken,{instance_id:instance,status:'paused'})).status,204);
