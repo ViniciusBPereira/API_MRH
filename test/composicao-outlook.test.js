@@ -25,6 +25,13 @@ test('Para em vários níveis, endereços ocultos, destinatário divergente e c�
     assert.equal(await verificar('<span data-testid="PersonaAvatar">EU</span>'+eu),'ok');
     assert.equal(await verificar('<span title="OfflineEu@example.test &lt;eu@example.test&gt;" data-email="eu@example.test">eu@example.test.</span>'),'ok');
     assert.match(await verificar(eu+'<span data-email="outro@example.test">Outro</span>'),/endereços distintos/);
+    const relato=await page.evaluate(conferirComposicao,{...dados,diagnostico:true});
+    assert.equal(relato.distintos,2);
+    assert.equal(relato.esperado,true);
+    assert.ok(relato.fontes.some(f=>f.origem==='data-email'&&f.tipo==='mesmo-dominio'));
+    const bloqueio=await page.evaluate(conferirComposicao,{...dados,rastrear:true});
+    assert.deepEqual(bloqueio.diagnostico,relato);
+    assert.doesNotMatch(JSON.stringify(relato),/@|example|Usuário|Outro|Teste MRH/);
     assert.match(await verificar(eu+'<span role="option">Outro</span>'),/mais de um/);
     assert.match(await verificar(eu+'<span role="listitem" data-email="outro@example.test">Outra pessoa</span>'),/endereços distintos/);
     assert.match(await verificar('<span data-email="errado@example.test">eu@example.test</span>'),/endereços distintos/);

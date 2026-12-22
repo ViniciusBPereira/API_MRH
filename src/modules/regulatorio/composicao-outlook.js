@@ -1,5 +1,5 @@
 // Executada dentro da aba pelo Puppeteer. Nunca confirma destinatários pela URL ou pelo corpo.
-export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,texto,trechos}){
+export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,texto,trechos,diagnostico=false,rastrear=false}){
   const normalizar=v=>String(v||'').replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
   const visivel=el=>el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';
   const assuntos=[...document.querySelectorAll(assuntoCampo)].filter(el=>el.value===assunto&&visivel(el));
@@ -8,7 +8,7 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
   const corpos=[...document.querySelectorAll(corpoCampo)].filter(visivel);
   if(corpos.length!==1)return 'corpo';
   const corpo=corpos[0],conteudo=normalizar(corpo.innerText);
-  if(trechos?!trechos.every(t=>conteudo.includes(normalizar(t))):conteudo!==normalizar(texto))return 'corpo';
+  if(!diagnostico&&(trechos?!trechos.every(t=>conteudo.includes(normalizar(t))):conteudo!==normalizar(texto)))return 'corpo';
 
   const rotulo=el=>normalizar(el.getAttribute('aria-label')||[...(el.getAttribute('aria-labelledby')||'').split(/\s+/)]
     .map(id=>document.getElementById(id)?.innerText).join(' ').trim()||el.placeholder||el.title);
@@ -23,26 +23,55 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
   const para=entradas.filter(el=>/^(para|to)(?:$|[\s:,])/.test(rotulo(el)));
   if(para.length!==1)return 'destinatário (campo Para ausente ou ambíguo)';
   const contato='._Entity,[data-email],[data-email-address],[data-smtp-address],[data-smtpaddress],[data-address],[data-upn],[role="listitem"],[role="option"],[data-testid*="persona" i],a[href^="mailto:" i]';
-  const enderecos=linha=>{
-    // O innerText de irmãos inline pode concatenar nome, presença e e-mail.
-    const valores=[];
+  const esperado=normalizar(destino);
+  // Os dados brutos e o mapa de endereços só existem dentro desta avaliação.
+  const ids=new Map(),fontes=[],vistos=new Set();
+  const registrar=(email,el,origem,linha,itens)=>{
+    if(!ids.has(email))ids.set(email,ids.size+1);
+    if(fontes.length>=24)return;
+    const tipo=email===esperado?'esperado':
+      email.endsWith(esperado)?'prefixo-extra':email.startsWith(esperado)?'sufixo-extra':
+      email.split('@')[0]===esperado.split('@')[0]?'dominio-diferente':
+      email.split('@')[1]===esperado.split('@')[1]?'mesmo-dominio':'outro';
+    const papel=el.matches('[role="option"]')?'opcao':el.matches('[role="listitem"]')?'item':
+      el.matches('[data-testid*="avatar" i]')?'avatar':el.matches('[data-testid*="presence" i]')?'presenca':
+      el.matches('input,[contenteditable="true"]')?'entrada':el.matches('button,[role="button"]')?'botao':'elemento';
+    const caminho=[];
+    for(let no=el;no&&no!==linha&&caminho.length<8;no=no.parentElement){
+      caminho.unshift([...no.parentElement.children].indexOf(no));
+    }
+    const fonte={id:ids.get(email),tipo,origem,papel,visivel:visivel(el),
+      contato:itens.findIndex(item=>item.contains(el))+1,caminho};
+    const chave=JSON.stringify(fonte);
+    if(!vistos.has(chave)){fontes.push(fonte);vistos.add(chave);}
+  };
+  const enderecos=(linha,itens)=>{
+    const encontrados=new Set();
+    function coletar(valor,el,origem){
+      const emails=normalizar(valor)
+        .replace(/(?:^|\s)(?:offline|online|ausente|disponível|ocupado)([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)\s*<\1>/gu,' <$1>')
+        .match(/[^\s<>():,;"@]+@[^\s<>():,;"@]+\.[^\s<>():,;"@]+/g)||[];
+      for(const bruto of emails){
+        const email=bruto.replace(/\.$/,'');
+        encontrados.add(email);
+        if((diagnostico||rastrear)&&itens)registrar(email,el,origem,linha,itens);
+      }
+    }
     const walker=document.createTreeWalker(linha,NodeFilter.SHOW_TEXT);
     for(let no=walker.nextNode();no;no=walker.nextNode()){
-      if(visivel(no.parentElement))valores.push(no.nodeValue);
+      if(visivel(no.parentElement))coletar(no.nodeValue,no.parentElement,'texto');
     }
     for(const el of [linha,...linha.querySelectorAll('[aria-label],[title],[aria-describedby],'+contato)]){
       for(const attr of ['aria-label','title','data-email','data-email-address','data-smtp-address','data-smtpaddress','data-address','data-upn']){
-        valores.push(el.getAttribute(attr));
+        coletar(el.getAttribute(attr),el,attr);
       }
-      if(el.matches('a[href^="mailto:" i]'))valores.push(el.getAttribute('href').slice(7).split('?')[0]);
+      if(el.matches('a[href^="mailto:" i]'))coletar(el.getAttribute('href').slice(7).split('?')[0],el,'mailto');
       for(const id of (el.getAttribute('aria-describedby')||'').split(/\s+/)){
         const alvo=document.getElementById(id);
-        if(alvo?.role==='tooltip')valores.push(alvo.textContent);
+        if(alvo?.role==='tooltip')coletar(alvo.textContent,el,'tooltip');
       }
     }
-    return new Set(valores.flatMap(v=>normalizar(v)
-      .replace(/(?:^|\s)(?:offline|online|ausente|disponível|ocupado)([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)\s*<\1>/gu,' <$1>')
-      .match(/[^\s<>():,;"@]+@[^\s<>():,;"@]+\.[^\s<>():,;"@]+/g)?.map(email=>email.replace(/\.$/,''))||[]));
+    return encontrados;
   };
   function linhaDe(campo){
     let linha=campo.parentElement;
@@ -57,18 +86,27 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
       const identifica=el=>el.matches('._Entity,[role="listitem"],[role="option"]');
       const contatos=itens.filter(el=>identifica(el)||!el.matches('[data-testid*="avatar" i],[data-testid*="presence" i]'));
       const ambiguo=contatos.length>1&&contatos.some(el=>!enderecos(el).size);
-      const emails=enderecos(linha);
-      if(emails.size||contatos.length)return {emails,quantidade:contatos.length,ambiguo};
+      const emails=enderecos(linha,campo===para[0]?itens:null);
+      if(emails.size||contatos.length)return {emails,quantidade:contatos.length,ambiguo,nivel:n+1};
     }
     return {emails:new Set(),quantidade:0};
   }
+  const resumo=({emails,quantidade,ambiguo,nivel},campo)=>({
+    distintos:emails.size,esperado:emails.has(esperado),contatos:quantidade,
+    ambiguo:Boolean(ambiguo),pendente:Boolean(normalizar(campo.value||campo.innerText)),nivel:nivel||0,fontes
+  });
+  if(diagnostico)return resumo(linhaDe(para[0]),para[0]);
   for(const campo of entradas){
-    const {emails,quantidade,ambiguo}=linhaDe(campo);
+    const resultado=linhaDe(campo);
+    const {emails,quantidade,ambiguo}=resultado;
     const pendente=normalizar(campo.value||campo.innerText);
     if(campo!==para[0]){
       if(pendente||quantidade||emails.size)return 'cópias';
     }else{
-      if(emails.size>1)return 'destinatário (endereços distintos no campo Para)';
+      if(emails.size>1){
+        const motivo='destinatário (endereços distintos no campo Para)';
+        return rastrear?{motivo,diagnostico:resumo(resultado,campo)}:motivo;
+      }
       if(ambiguo)return 'destinatário (mais de um contato, identificação incompleta)';
       if(!emails.size)return 'destinatário (endereço não visível no campo Para)';
       if(!emails.has(normalizar(destino))||pendente&&pendente!==normalizar(destino))return 'destinatário (endereço divergente ou pendente)';

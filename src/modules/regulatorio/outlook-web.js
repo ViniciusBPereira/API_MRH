@@ -311,7 +311,7 @@ export async function verificarCaixa(page,remetente,{mesmaAba=false}={}){
   }
 }
 
-export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
+async function abrirEditor(page,{remetente,destino,assunto}){
   await abrirOutlook(page,origem+'/mail/0/');
   let contaConfirmada=false;
   try{await verificarConta(page,remetente);contaConfirmada=true;}catch{validarPagina(page);}
@@ -323,6 +323,28 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   const editor=await page.waitForSelector(corpoCampo,{visible:true,timeout:tempo}).catch(()=>null);
   validarPagina(page);
   if(!editor)throw new Error('O editor do Outlook não abriu. Confira a sessão e os avisos da caixa.');
+  return {editor,contaConfirmada};
+}
+
+// Apenas abre o editor para a própria caixa. Não digita, não pressiona Enter nem clica.
+export async function diagnosticarPara(page,remetente){
+  const assunto='Teste MRH',destino=remetente;
+  await abrirEditor(page,{remetente,destino,assunto});
+  const amostras=[];
+  let anterior;
+  for(const ms of [0,500,1500,2000]){
+    if(ms)await new Promise(resolve=>setTimeout(resolve,ms));
+    validarPagina(page);
+    const leitura=await page.evaluate(conferirComposicao,{assuntoCampo,corpoCampo,destino,assunto,diagnostico:true});
+    const atual=JSON.stringify(leitura);
+    if(atual!==anterior)amostras.push(leitura);
+    anterior=atual;
+  }
+  return amostras;
+}
+
+export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
+  const {editor,contaConfirmada}=await abrirEditor(page,{remetente,destino,assunto});
   await verificarRemetenteNoEditor(page,remetente,{contaConfirmada});
   await editor.focus();
   await page.keyboard.down('Control');
@@ -336,14 +358,16 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   let botao,envio;
   for(let tentativa=0;tentativa<=16;tentativa++){
     validarPagina(page);
-    botao=await page.evaluateHandle(conferirComposicao,campos);
+    botao=await page.evaluateHandle(conferirComposicao,{...campos,rastrear:tentativa===16});
     envio=botao.asElement();
     if(envio)break;
-    const campo=await botao.jsonValue();
+    const resultado=await botao.jsonValue();
+    const campo=resultado?.motivo||resultado;
     await botao.dispose();
     if(tentativa===16){
       const erro=new Error('O Outlook não permitiu confirmar '+campo+'. Envio interrompido antes do clique.');
       erro.code='COMPOSICAO_INVALIDA';
+      if(resultado?.diagnostico)erro.diagnostico=resultado.diagnostico;
       throw erro;
     }
     await new Promise(resolve=>setTimeout(resolve,250));
@@ -358,6 +382,15 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   }catch{
     return 'Envio sem confirmação do Outlook. Confira Itens Enviados antes de repetir.';
   }finally{await botao.dispose().catch(()=>{});}
+}
+
+export function diagnosticarOutlook(){
+  return filaEmail(async()=>{
+    if(!compartilhada()||!outlookAtivo()||!perfilValido()||await emPareamento()){
+      return {mensagem:'Confira a configuração do Outlook e feche a sala.'};
+    }
+    return outlookCentral('diagnosticar');
+  });
 }
 
 export function enviarEmailOutlook(destino,assunto,texto,formato={}){

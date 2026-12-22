@@ -7,7 +7,7 @@ import {adminOnly,permit} from '../../platform/auth.js';
 import {validarEvidencia} from './anexos.js';
 import {enviarWhatsAppWeb,webPronto} from './whatsapp-web.js';
 import {enviarEmail} from './smtp.js';
-import {parearOutlook,consultarOutlook,finalizarPareamento,conectarOutlook,enviarEmailOutlook,outlookAtivo,verificarConexaoOutlook} from './outlook-web.js';
+import {diagnosticarOutlook,parearOutlook,consultarOutlook,finalizarPareamento,conectarOutlook,enviarEmailOutlook,outlookAtivo,verificarConexaoOutlook} from './outlook-web.js';
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const hash=token=>createHash('sha256').update(token).digest('hex');
@@ -64,6 +64,14 @@ export function registrarLinksAuditoria(router){
       }finally{depois=Date.now()+60000;}
     };
   }
+  let emDiagnostico=false;
+  router.post('/outlook-web/diagnosticar',...privado,async(req,res)=>{
+    if(!compartilhada())return res.sendStatus(404);
+    if(emDiagnostico)return res.status(409).json({mensagem:'Diagnóstico em andamento.'});
+    emDiagnostico=true;
+    try{res.json(await diagnosticarOutlook());}
+    finally{emDiagnostico=false;}
+  });
   router.post('/outlook-web/testar',...privado,teste(true));
   router.post('/whatsapp-web/testar',adminOnly,teste(false));
   router.get('/outlook-web/admin',...privado,async(req,res)=>

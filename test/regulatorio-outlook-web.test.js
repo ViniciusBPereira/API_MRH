@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer';
 import {lerRemetente} from '../src/modules/regulatorio/remetente-outlook.js';
-import {verificarRemetenteNoEditor,abrirOutlook,verificarConta,conectarOutlook,enviarNoNavegador,estadoOutlook,fecharOutlook,verificarConexaoOutlook} from '../src/modules/regulatorio/outlook-web.js';
+import {diagnosticarPara,verificarRemetenteNoEditor,abrirOutlook,verificarConta,conectarOutlook,enviarNoNavegador,estadoOutlook,fecharOutlook,verificarConexaoOutlook} from '../src/modules/regulatorio/outlook-web.js';
 
 const executavel=process.env.TEST_OUTLOOK_CHROMIUM;
 const remetente='regulatorio@example.test',destino='operacao@example.test';
@@ -91,6 +91,13 @@ test('Chromium local confirma a composição antes de clicar uma única vez em e
         <span hidden id="mectrl_currentAccount_secondary">C1</span>`.replace('C1',caixa);
       return request.respond({status:200,contentType:'text/html; charset=utf-8',body:html});
     });
+    const diagnostico=await diagnosticarPara(page,remetente);
+    assert.equal(diagnostico.at(-1).esperado,false);
+    assert.equal(diagnostico.at(-1).distintos,1);
+    assert.equal(new URL(page.url()).searchParams.get('to'),remetente);
+    assert.notEqual(await page.title(),'Clicou');
+    assert.equal(await page.$eval('[aria-label="Corpo da mensagem"]',el=>el.innerText),'Assinatura do teste');
+    assert.doesNotMatch(JSON.stringify(diagnostico),/@|example|Contato|Assinatura/);
     assert.equal(await enviarNoNavegador(page,mensagem),'Outlook confirmou o envio.');
     assert.equal(await page.title(),'Clicou');
     para='offline'+remetente+' &lt;'+remetente+'&gt;';

@@ -6,7 +6,7 @@ import {randomBytes} from 'node:crypto';
 import {setTimeout as esperar} from 'node:timers/promises';
 import {once} from 'node:events';
 import puppeteer from 'puppeteer';
-import {verificarCaixa,enviarNoNavegador,abrirOutlook} from './regulatorio/outlook-web.js';
+import {diagnosticarPara,verificarCaixa,enviarNoNavegador,abrirOutlook} from './regulatorio/outlook-web.js';
 import {enviarNaPagina} from './igesp/outlook.js';
 
 const perfil='/perfil',socket=perfil+'/.mrh.sock',inicio='https://outlook.office.com/mail/0/';
@@ -101,7 +101,7 @@ async function executar(acao,dados){
     }
     throw Error();
   }
-  if(!remetente||!['/enviar','/verificar'].includes(acao))throw Error();
+  if(!remetente||!['/enviar','/verificar','/diagnosticar'].includes(acao))throw Error();
   if(sala||await pedido())return {estado:'ocupado',mensagem:'O Outlook está em pareamento.'};
   const base=await navegador();
   if(acao==='/verificar'){
@@ -111,6 +111,14 @@ async function executar(acao,dados){
     }
     await verificarCaixa(base,remetente,{mesmaAba:true});
     return {estado:'conectado',mensagem:'Caixa do Outlook conectada.'};
+  }
+  if(acao==='/diagnosticar'){
+    const page=await browser.newPage();
+    try{
+      const amostras=await diagnosticarPara(page,remetente);
+      for(const amostra of amostras)console.info('[outlook-para]',JSON.stringify(amostra));
+      return {estado:'diagnostico',mensagem:'Diagnóstico concluído. Nenhum envio solicitado.',amostras};
+    }finally{await page.close().catch(()=>{});}
   }
   if(!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(destino)||!assunto||!texto)throw Error();
   const page=await browser.newPage();
@@ -132,6 +140,7 @@ const server=http.createServer(async(req,res)=>{
     responder(await executar(req.url,JSON.parse(corpo)));
   }catch(e){
     console.error('[sessao]',e.code||e.name);
+    if(e.code==='COMPOSICAO_INVALIDA'&&e.diagnostico)console.info('[outlook-para]',JSON.stringify(e.diagnostico));
     if(whatsapp)return responder({estado:req.url==='/enviar'?'Sem confirmação':'erro'});
     if(e.code==='REMETENTE_DIVERGENTE')return responder({estado:'erro',mensagem:'O campo De mostra uma conta diferente da configurada ou mais de um endereço. Confira NC_OUTLOOK_ACCOUNT.'});
     if(e.code==='REMETENTE_AUSENTE')return responder({estado:'erro',mensagem:'O endereço do remetente não apareceu. No Outlook, abra Novo e-mail → Opções → Mostrar De e confira se o endereço está visível.'});
