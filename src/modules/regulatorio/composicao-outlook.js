@@ -111,15 +111,36 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
     }
     return {emails:new Set(),quantidade:0};
   }
+  // O Outlook pode colocar o contato já resolvido dentro do editor Para.
+  // Separe somente um contato comprovado, sem alterar o DOM ou o texto digitado.
+  function entrada(campo){
+    const bruto=normalizar(campo.value||campo.innerText);
+    const base={pendente:Boolean(bruto),entradaExata:bruto===esperado,contatoInterno:false};
+    if(!bruto||campo.matches('input,textarea'))return base;
+    const internos=[...campo.querySelectorAll('[contenteditable="false"],'+contato)]
+      .filter(el=>visivel(el)&&!el.matches('[data-testid*="avatar" i],[data-testid*="presence" i]'));
+    const candidatos=[...campo.querySelectorAll('[aria-label]')].filter(el=>
+      visivel(el)&&extrair(el.getAttribute('aria-label')).includes(esperado)&&
+      extrair(el.innerText).includes(esperado)&&!el.matches('input,[contenteditable="true"]'));
+    const unicos=candidatos.filter(el=>!candidatos.some(outro=>el!==outro&&el.contains(outro)));
+    const chip=unicos[0];
+    if(unicos.length!==1||internos.some(el=>!el.contains(chip)&&!chip.contains(el))||
+      chip.querySelector('input,textarea,[contenteditable="true"]')||
+      (!chip.closest('[contenteditable="false"]')&&normalizar(chip.innerText)!==esperado))return base;
+    const copia=campo.cloneNode(true);
+    copia.querySelectorAll('[aria-label]')[[...campo.querySelectorAll('[aria-label]')].indexOf(chip)].remove();
+    const resto=normalizar(copia.textContent);
+    return {...base,contatoInterno:true,pendente:Boolean(resto)||Boolean(copia.querySelector('input,textarea'))};
+  }
   const resumo=({emails,quantidade,ambiguo,nivel},campo)=>({
     distintos:emails.size,esperado:emails.has(esperado),contatos:quantidade,
-    ambiguo:Boolean(ambiguo),pendente:Boolean(normalizar(campo.value||campo.innerText)),nivel:nivel||0,fontes,rotulos,entradaExata:normalizar(campo.value||campo.innerText)===esperado
+    ambiguo:Boolean(ambiguo),...entrada(campo),nivel:nivel||0,fontes,rotulos
   });
   if(diagnostico)return resumo(linhaDe(para[0]),para[0]);
   for(const campo of entradas){
     const resultado=linhaDe(campo);
     const {emails,quantidade,ambiguo}=resultado;
-    const pendente=normalizar(campo.value||campo.innerText);
+    const {pendente,entradaExata,contatoInterno}=entrada(campo);
     if(campo!==para[0]){
       if(pendente||quantidade||emails.size)return 'cópias';
     }else{
@@ -129,7 +150,10 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
       }
       if(ambiguo)return 'destinatário (mais de um contato, identificação incompleta)';
       if(!emails.size)return 'destinatário (endereço não visível no campo Para)';
-      if(!emails.has(normalizar(destino))||pendente&&pendente!==normalizar(destino))return 'destinatário (endereço divergente ou pendente)';
+      if(!emails.has(esperado)||pendente&&(!entradaExata||contatoInterno)){
+        const motivo='destinatário (endereço divergente ou pendente)';
+        return rastrear?{motivo,diagnostico:resumo(resultado,campo)}:motivo;
+      }
     }
   }
   for(let area=formulario;area&&area!==document.body;area=area.parentElement){

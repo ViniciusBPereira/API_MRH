@@ -102,7 +102,12 @@ async function executar(acao,dados){
       if(sala||await pedido())return {estado:'Sala aberta'};
       return manterLinkSSMA(dados.grupo,texto,dados.manual===true);
     }
-    if(acao==='/grupos')return {grupos:await gruposWhatsAppWeb()};
+    if(acao==='/grupos'){
+      if(sala||await pedido())return {estado:'sala'};
+      const {estado}=estadoWhatsAppWeb();
+      if(estado!=='pronto')return {estado};
+      return {grupos:await gruposWhatsAppWeb(true)};
+    }
     if(acao==='/enviar'&&typeof texto==='string'&&typeof destino==='string'){
       if(sala||await pedido())return {estado:'Feche a sala do WhatsApp antes de enviar.'};
       return enviarWhatsAppWeb(destino,texto);

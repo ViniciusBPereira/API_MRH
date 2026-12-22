@@ -84,7 +84,7 @@ ssma.get('/config',configurar,async(req,res)=>{
   const {chave:_,...visiveis}=c;
   res.json({...visiveis,link:c.ativo?link(c):''});
 });
-ssma.get('/grupos',configurar,async(req,res)=>res.json(await gruposWhatsAppWeb()));
+ssma.get('/grupos',configurar,async(req,res)=>res.json(await gruposWhatsAppWeb(true)));
 ssma.put('/config',configurar,async(req,res)=>{
   const anterior=await dadosConfig(),b=req.body||{};
   const c={ativo:b.ativo===true,robo:b.robo===true,grupo:limpar(b.grupo,90,false),
@@ -92,8 +92,9 @@ ssma.put('/config',configurar,async(req,res)=>{
     chave:anterior.chave&&!b.renovar?anterior.chave:chave(),feriados:limpar(b.feriados,3000,false)};
   if(!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(c.email)||!/^\d{10,15}$/.test(c.telefone))validacao('Confira o e-mail e o WhatsApp com DDI.');
   if(c.feriados&&c.feriados.split(/[,\s]+/).some(f=>!/^\d{4}-\d{2}-\d{2}$/.test(f)))validacao('Use datas no formato AAAA-MM-DD separadas por espaços.');
-  if(c.robo&&(!c.grupo||!c.ativo))validacao('Ative o formulário e escolha um grupo.');
-  if(c.grupo&&c.grupo!==anterior.grupo&&!(await gruposWhatsAppWeb()).some(g=>g.id===c.grupo))validacao('Escolha um grupo válido do WhatsApp conectado.');
+  if(c.robo&&!c.ativo)validacao('Ative o formulário antes de ligar o robô.');
+  if(c.robo&&!c.grupo)validacao('Escolha um grupo ou desmarque a resposta automática para salvar sem grupo.');
+  if(c.grupo&&c.grupo!==anterior.grupo&&!(await gruposWhatsAppWeb(true)).some(g=>g.id===c.grupo))validacao('Escolha um grupo válido do WhatsApp conectado.');
   if(c.ativo)link(c);
   await transacao(async db=>{
     await db.query('UPDATE ssma_config SET dados=$1,atualizado=now() WHERE id=1',[JSON.stringify(c)]);
@@ -155,6 +156,7 @@ ssma.get('/:id/anexos/:anexo',async(req,res)=>{
   res.attachment('evidencia.'+a.mime.split('/')[1]).type(a.mime).send(Buffer.from(a.arquivo));
 });
 for(const router of [publico,ssma])router.use((e,req,res,next)=>{
+  if(e.grupos)return erro(res,503,e.message);
   if(e.validacao)return erro(res,400,e.message);
   if(e.code==='42P01')return erro(res,503,'Atualize o banco do Backend com npm run migrate.');
   next(e);

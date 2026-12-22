@@ -29,6 +29,19 @@ test('Para em vários níveis, endereços ocultos, destinatário divergente e c�
     assert.match(await verificar(montar('Away',', ')),/endereços distintos/);
     assert.match(await verificar(montar('Away')+'<span data-email="awayeu@example.test"></span>'),/endereços distintos/);
     assert.match(await verificar('<span aria-label="OffLineeu@example.test &lt;eu@example.test&gt;">Contato</span>'),/endereços distintos/);
+    const interno=async(resto='')=>{
+      await page.setContent('<section><div><div contenteditable="true" aria-label="Para"><span contenteditable="false" aria-label="Offlineeu@example.test &lt;eu@example.test&gt;"><span>EU </span><span>eu@example.test</span></span>'+resto+'</div></div><input id="assunto" value="Teste MRH"><div id="corpo">eu@example.test</div><button>Enviar</button></section>');
+      const h=await page.evaluateHandle(conferirComposicao,dados);
+      try{return h.asElement()?'ok':await h.jsonValue();}finally{await h.dispose();}
+    };
+    assert.equal(await interno('&#8203;'),'ok');
+    const info=await page.evaluate(conferirComposicao,{...dados,diagnostico:true});
+    assert.equal(info.contatoInterno,true);
+    assert.equal(info.entradaExata,false);
+    assert.equal(info.pendente,false);
+    assert.match(await interno('outra pessoa'),/pendente/);
+    assert.match(await interno('<span contenteditable="false">Outro</span>'),/pendente/);
+    assert.match(await interno('outra@example.test'),/distintos/);
     const eu='<span role="listitem"><b data-email-address="eu@example.test">Usuário</b></span>';
     assert.equal(await verificar(eu),'ok');
     const avatar='<span data-testid="PersonaAvatar" title="eu@example.test">EU</span>';

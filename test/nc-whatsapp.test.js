@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import wweb from 'whatsapp-web.js';
 import {setTimeout as esperar} from 'node:timers/promises';
-import {configurarGrupoSSMA,configurarNumeroWhatsApp,iniciarWhatsAppWeb,estadoWhatsAppWeb,fecharWhatsAppWeb,enviarWhatsAppWeb} from '../src/modules/regulatorio/whatsapp-web.js';
+import {gruposWhatsAppWeb,configurarGrupoSSMA,configurarNumeroWhatsApp,iniciarWhatsAppWeb,estadoWhatsAppWeb,fecharWhatsAppWeb,enviarWhatsAppWeb} from '../src/modules/regulatorio/whatsapp-web.js';
 
 test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo plano',async t=>{
   const numero='5511000000000';
@@ -36,6 +36,12 @@ test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo 
   cliente.info={wid:{user:numero,_serialized:'conta'}};
   cliente.emit('ready');
   assert.equal((await enviarWhatsAppWeb(numero,'teste')).mensagemId,'conta-teste');
+  cliente.getChats=async()=>[{isGroup:true,id:{_serialized:'123@g.us'},name:'Grupo teste'},{isGroup:false}];
+  assert.deepEqual(await gruposWhatsAppWeb(true),[{id:'123@g.us',nome:'Grupo teste'}]);
+  cliente.getChats=async()=>{throw Error('falha');};
+  await assert.rejects(gruposWhatsAppWeb(true),/consultar os grupos/);
+  cliente.pupPage={evaluate:async()=>[{id:'456@g.us',nome:'Grupo novo'}]};
+  assert.deepEqual(await gruposWhatsAppWeb(true),[{id:'456@g.us',nome:'Grupo novo'}]);
   const grupo='123@g.us',mensagens=[];
   const send=cliente.sendMessage;
   cliente.sendMessage=async(...args)=>{mensagens.push(args.slice(0,2));return send(...args);};

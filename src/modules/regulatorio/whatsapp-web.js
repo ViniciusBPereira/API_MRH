@@ -158,11 +158,44 @@ export function iniciarWhatsAppWeb(){
   }).finally(()=>{iniciando=null;});
 }
 
-export async function gruposWhatsAppWeb(){
-  if(!webPronto())return [];
-  if(compartilhada())return (await remoto('grupos')).grupos||[];
-  const chats=await cliente.getChats();
-  return chats.filter(chat=>chat.isGroup).map(chat=>({id:chat.id._serialized,nome:chat.name}));
+export async function gruposWhatsAppWeb(estrito=false){
+  function indisponivel(estado){
+    if(!estrito)return [];
+    const mensagens={
+      sala:'Feche a sala do WhatsApp em Administração e atualize os grupos.',
+      ocupado:'WhatsApp ocupado. Aguarde alguns segundos e atualize os grupos.',
+      iniciando:'O WhatsApp ainda está sincronizando. Atualize os grupos em instantes.',
+      'numero-incorreto':'Confira o número autorizado em Administração → WhatsApp.',
+      erro:'Não foi possível consultar os grupos no serviço do WhatsApp. Tente atualizar os grupos.'
+    };
+    throw Object.assign(Error(mensagens[estado]||'Verifique a conexão em Administração → WhatsApp e atualize os grupos.'),{grupos:true});
+  }
+  if(salaWhatsApp.aberta()||await salaWhatsApp.emPareamento())return indisponivel('sala');
+  if(compartilhada()&&webAtivo()){
+    for(let tentativa=0;tentativa<3;tentativa++){
+      const r=await remoto('grupos').catch(()=>({estado:'erro'}));
+      if(Array.isArray(r.grupos))return r.grupos;
+      if(r.estado!=='ocupado'||tentativa===2)return indisponivel(r.estado);
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+  }
+  if(!webPronto()||!cliente)return indisponivel(estado);
+  // Liste apenas identificador e nome, sem serializar conversas e últimas mensagens.
+  const atual=cliente;
+  let grupos;
+  try{
+    grupos=await atual.pupPage.evaluate(()=>window.require('WAWebCollections').Chat.getModelsArray()
+      .filter(c=>c.id?.server==='g.us'&&c.id._serialized&&!c.groupMetadata?.isParentGroup)
+      .map(c=>({id:c.id._serialized,nome:c.name||c.formattedTitle||c.groupMetadata?.subject||c.id._serialized})));
+  }catch{}
+  if(!grupos?.length){
+    try{
+      const chats=await atual.getChats();
+      grupos=chats.filter(c=>c.isGroup&&c.id?._serialized?.endsWith('@g.us')).map(c=>({id:c.id._serialized,nome:c.name||c.id._serialized}));
+    }catch{return indisponivel('erro');}
+  }
+  if(atual!==cliente||!webPronto())return indisponivel('iniciando');
+  return grupos.sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR'));
 }
 
 export function enviarWhatsAppWeb(destino,texto){
