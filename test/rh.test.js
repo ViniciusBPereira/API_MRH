@@ -127,6 +127,22 @@ test('RH • paginação e falhas do Portal sem expor o conteúdo da resposta',a
   const dados=await executar();
   assert.equal(dados.length,2);
   assert.doesNotMatch(JSON.stringify(dados),/CPF|SALARIO/);
+  const lote=Array.from({length:14},(_,i)=>({...exemplo,DS_ID:9100+i}));
+  const zero={data:lote,total:0};
+  paginas=[zero,{data:[],total:0}];
+  assert.equal((await executar()).length,14);
+  paginas=[zero,zero];
+  assert.equal((await executar()).length,14);
+  paginas=[zero,{data:[exemplo],total:'0'},{data:[],total:0}];
+  assert.equal((await executar()).length,15);
+  paginas=[{...zero,totalCount:14}];
+  assert.equal((await executar()).length,14);
+  paginas=[{data:[],total:0}];
+  assert.deepEqual(await executar(),[]);
+  paginas=[zero,{data:[lote[0],exemplo],total:0}];
+  await assert.rejects(executar(),/repetiu/);
+  paginas=[um,{data:[],total:0}];
+  await assert.rejects(executar(),/informou 2/);
   for(const [ultima,regex] of [[um,/repetiu/],[{data:[]},/informou 2/],[new Response('privado',{status:403}),/HTTP 403/],
     [new Response('<html>privado<\/html>'),/HTML/],[new Response('privado'),/JSON/],[{success:false},/recusou/]]){
     paginas=[um,ultima];

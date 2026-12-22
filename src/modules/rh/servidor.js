@@ -28,8 +28,11 @@ export async function lerPagina({de,ate,page,rota}){
     if(body?.success===false)return {falha:'recusada'};
     const lista=body?.data??body?.Data;
     if(!Array.isArray(lista)||lista.some(r=>!r?.DS_ID))return {falha:'formato'};
-    const n=body.total??body.totalCount??body.Total??body.TotalCount??body.recordsTotal??body.totalRecords;
-    return {total:/^\d+$/.test(String(n))?Number(n):null,
+    // O Portal pode preencher total com 0 e informar a contagem em outro campo.
+    const contagens=[body.total,body.totalCount,body.Total,body.TotalCount,body.recordsTotal,body.totalRecords]
+      .filter(v=>/^\d+$/.test(String(v))).map(Number);
+    const total=contagens.find(n=>n>0)??contagens[0];
+    return {total,
       data:lista.map(r=>Object.fromEntries(campos.map(k=>[k,r[k]])))};
   }catch(e){return {falha:e.name==='TimeoutError'?'tempo':'rede'};}
 }
@@ -46,7 +49,7 @@ const falhas={
 
 export async function consultar(frame,periodo,rota=caminho){
   const data=[],vistos=new Set();
-  let total;
+  let total,primeiraSemTotal=false;
   for(let page=1;page<=100;page++){
     const falhar=msg=>erro('Rescisões Encerradas, página '+page+' — '+msg,502);
     const r=await frame.evaluate(lerPagina,{...periodo,page,rota}).catch(()=>null);
@@ -56,7 +59,12 @@ export async function consultar(frame,periodo,rota=caminho){
       falhar('HTTP '+Number(r.status)+' — '+(detalhe[r.status]||'erro no Portal GPS')+'.');
     }
     if(r.falha)falhar(falhas[r.falha]||'resposta inesperada.');
-    if(r.total!=null){
+    // Zero não limita a leitura. Algumas consultas devolvem a lista inteira
+    // para qualquer page. Só encerrar nesse caso se a resposta for idêntica.
+    if(page===2&&primeiraSemTotal&&r.total===0&&r.data.length===data.length&&
+      JSON.stringify(r.data)===JSON.stringify(data))return data;
+    if(page===1)primeiraSemTotal=r.total===0;
+    if(r.total>0){
       if(total!==undefined&&total!==r.total)falhar('o total mudou durante a leitura. Sincronize novamente.');
       total=r.total;
     }

@@ -16,6 +16,6 @@ O formulário usa o vínculo da MRH no lugar da pergunta de CPF. A equipe pode c
 
 ## Verificar
 
-Se a sincronização falhar, registre a etapa, a página e o erro mostrados no painel. HTTP 403 indica que o Portal negou o acesso. Uma tela HTML ou o retorno ao login pode indicar uma etapa adicional na sessão. Em caso de página repetida ou incompleta, nada é gravado. Não compartilhe cookies ou credenciais.
+Se a sincronização falhar, registre a etapa, a página e o erro mostrados no painel. HTTP 403 indica que o Portal negou o acesso. Uma tela HTML ou o retorno ao login pode indicar uma etapa adicional na sessão. Se o Portal informar total zero e devolver registros, o servidor consulta a próxima página. Se as duas primeiras páginas tiverem total zero e forem idênticas nos campos importados, considera que o Portal devolveu a lista inteira e processa uma única cópia. Confira a quantidade com o Portal na primeira execução. Repetição parcial ou divergência de um total positivo interrompe o lote. Não compartilhe cookies ou credenciais.
 
 Em homologação, confira o número de MRHs de um período curto com o Portal. Verifique o último dia, a filial e a matrícula. Use somente uma MRH fictícia no teste de envio. Confira a mudança de Pendente para Respondida, a recusa de segunda resposta e a preservação dos dados após nova sincronização. Não use dados pessoais em logs, capturas de teste ou no repositório.
