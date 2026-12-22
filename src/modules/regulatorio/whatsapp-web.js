@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import {hostname} from 'node:os';
+import path from 'node:path';
 import {salaWhatsApp} from './sala-outlook.js';
 import {compartilhada,solicitar,filaSerial} from './sessao-central.js';
 const filaWhatsApp=filaSerial();
@@ -5,6 +8,20 @@ let cliente;
 let estado='desconectado';
 let qr;
 let iniciando,timer;
+// Os processos de perfis diferentes têm namespaces de PID diferentes.
+// Nunca apague um bloqueio de outro contêiner ou force o relançamento.
+export async function verificarPerfilWhatsApp(diretorio){
+  let alvo;
+  try{alvo=await fs.readlink(path.join(diretorio,'session','SingletonLock'));}
+  catch(e){if(e.code==='ENOENT')return;throw e;}
+  const dono=/^(.+)-([1-9]\d*)$/.exec(alvo);
+  if(dono&&dono[1]===hostname()){
+    try{process.kill(Number(dono[2]),0);}
+    catch(e){if(e.code==='ESRCH')return;throw e;}
+  }
+  throw Object.assign(new Error('Perfil do WhatsApp ocupado'),{code:'PERFIL_OCUPADO'});
+}
+
 function remoto(acao,dados={}){
   const perfil=process.env.NC_WHATSAPP_WEB_SESSION;
   if(!perfil)return Promise.reject(Error('Perfil ausente'));
@@ -52,6 +69,7 @@ export function iniciarWhatsAppWeb(){
     if(!/^[1-9]\d{9,14}$/.test(numero)||!dataPath)throw new Error('Configure NC_WHATSAPP_WEB_NUMBER e NC_WHATSAPP_WEB_SESSION.');
     await fecharWhatsAppWeb();
     estado='iniciando';
+    if(process.env.MRH_CANAL==='whatsapp')await verificarPerfilWhatsApp(dataPath);
     const {default:{Client,LocalAuth}}=await import('whatsapp-web.js');
     const {default:QRCode}=await import('qrcode');
     const atual=new Client({
@@ -89,9 +107,14 @@ export function iniciarWhatsAppWeb(){
     atual.on('disconnected',desconectar);
     atual.on('auth_failure',desconectar);
     await atual.initialize();
-  })().catch(error=>{
+  })().catch(async error=>{
+    const falhou=cliente;
+    cliente=null;
     qr=null;estado='erro';
-    console.error('[WhatsApp Web]',error.code||error.name);
+    const metodo=/\b([A-Za-z]+\.[A-Za-z]+) timed out/.exec(error.message||'')?.[1];
+    const etapa=falhou?.pupPage?'carregamento da página':'inicialização do Chromium';
+    console.error('[WhatsApp Web]',etapa,error.code||error.name,metodo?'tempo esgotado em '+metodo:'');
+    if(falhou)await falhou.destroy().catch(()=>{});
   }).finally(()=>{iniciando=null;});
 }
 

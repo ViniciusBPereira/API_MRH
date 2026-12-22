@@ -20,6 +20,14 @@ test('Para em vários níveis, endereços ocultos, destinatário divergente e c�
     };
     const eu='<span role="listitem"><b data-email-address="eu@example.test">Usuário</b></span>';
     assert.equal(await verificar(eu),'ok');
+    const avatar='<span data-testid="PersonaAvatar" title="eu@example.test">EU</span>';
+    assert.equal(await verificar(avatar+'<span data-email="eu@example.test">Eu</span>'),'ok');
+    assert.equal(await verificar('<span data-testid="PersonaAvatar">EU</span>'+eu),'ok');
+    assert.equal(await verificar('<span title="OfflineEu@example.test &lt;eu@example.test&gt;" data-email="eu@example.test">eu@example.test.</span>'),'ok');
+    assert.match(await verificar(eu+'<span data-email="outro@example.test">Outro</span>'),/endereços distintos/);
+    assert.match(await verificar(eu+'<span role="option">Outro</span>'),/mais de um/);
+    assert.match(await verificar(eu+'<span role="listitem" data-email="outro@example.test">Outra pessoa</span>'),/endereços distintos/);
+    assert.match(await verificar('<span data-email="errado@example.test">eu@example.test</span>'),/endereços distintos/);
     assert.match(await verificar(''),/não visível/);
     assert.match(await verificar('<span data-email="outra@example.test">Usuário</span>'),/divergente/);
     assert.match(await verificar(eu+'<span role="listitem">Outra pessoa</span>'),/mais de um/);

@@ -19,6 +19,8 @@ RUN sed -i '/^command=.*chromium/,/^stopsignal=/{ /^stopsignal=/!d; }' /etc/neko
     grep -q '^autostart=false' /etc/neko/supervisord.conf && \
     test -x /usr/bin/flock && grep -q '^command=/usr/bin/flock' /etc/neko/supervisord/chromium.conf && \
     test "$(id -u neko)" = 1000 && node --version
+# Confira os módulos compartilhados que os dois serviços carregam no início.
+RUN cd /opt/mrh && node --input-type=module -e "import './regulatorio/whatsapp-web.js'; import './regulatorio/outlook-web.js'; import './igesp/outlook.js';"
 # Detecta políticas incompatíveis com a automação antes de substituir a imagem ativa.
 RUN su -s /bin/sh neko -c 'node /opt/mrh/testar-chromium.mjs --headless'
 HEALTHCHECK NONE

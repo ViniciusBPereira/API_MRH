@@ -39,3 +39,14 @@ test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo 
   cliente.emit('disconnected');
   assert.equal(estadoWhatsAppWeb().estado,'desconectado');
 });
+
+test('um perfil bloqueado impede relançamento e preserva o link do Chromium',async t=>{
+  const {verificarPerfilWhatsApp}=await import('../src/modules/regulatorio/whatsapp-web.js');
+  const {default:fs}=await import('node:fs/promises');
+  const {hostname}=await import('node:os');
+  let link='outro-container-19';
+  t.mock.method(fs,'readlink',async()=>link);
+  await assert.rejects(verificarPerfilWhatsApp('/perfil'),{code:'PERFIL_OCUPADO'});
+  link=hostname()+'-'+process.pid;
+  await assert.rejects(verificarPerfilWhatsApp('/perfil'),{code:'PERFIL_OCUPADO'});
+});

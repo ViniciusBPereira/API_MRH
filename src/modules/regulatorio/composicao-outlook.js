@@ -24,7 +24,12 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
   if(para.length!==1)return 'destinatário (campo Para ausente ou ambíguo)';
   const contato='._Entity,[data-email],[data-email-address],[data-smtp-address],[data-smtpaddress],[data-address],[data-upn],[role="listitem"],[role="option"],[data-testid*="persona" i],a[href^="mailto:" i]';
   const enderecos=linha=>{
-    const valores=[linha.innerText];
+    // O innerText de irmãos inline pode concatenar nome, presença e e-mail.
+    const valores=[];
+    const walker=document.createTreeWalker(linha,NodeFilter.SHOW_TEXT);
+    for(let no=walker.nextNode();no;no=walker.nextNode()){
+      if(visivel(no.parentElement))valores.push(no.nodeValue);
+    }
     for(const el of [linha,...linha.querySelectorAll('[aria-label],[title],[aria-describedby],'+contato)]){
       for(const attr of ['aria-label','title','data-email','data-email-address','data-smtp-address','data-smtpaddress','data-address','data-upn']){
         valores.push(el.getAttribute(attr));
@@ -37,7 +42,7 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
     }
     return new Set(valores.flatMap(v=>normalizar(v)
       .replace(/(?:^|\s)(?:offline|online|ausente|disponível|ocupado)([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)\s*<\1>/gu,' <$1>')
-      .match(/[^\s<>():,;"@]+@[^\s<>():,;"@]+\.[^\s<>():,;"@]+/g)||[]));
+      .match(/[^\s<>():,;"@]+@[^\s<>():,;"@]+\.[^\s<>():,;"@]+/g)?.map(email=>email.replace(/\.$/,''))||[]));
   };
   function linhaDe(campo){
     let linha=campo.parentElement;
@@ -46,19 +51,25 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
       if(linha.contains(assuntoEl)||linha.contains(corpo)||entradas.some(el=>el!==campo&&linha.contains(el)))break;
       if(linha.querySelector('[aria-label^="From:" i],[aria-label^="De:" i]'))break;
       const chips=[...linha.querySelectorAll(contato)].filter(el=>!campo.contains(el)&&!el.contains(campo)&&visivel(el));
-      const unicos=chips.filter(el=>!chips.some(outro=>outro!==el&&outro.contains(el)));
+      // Avatar, nome e endereço podem representar a mesma pessoa. Um segundo
+      // item sem identificação continua impedindo o envio.
+      const itens=chips.filter(el=>!chips.some(outro=>outro!==el&&outro.contains(el)));
+      const identifica=el=>el.matches('._Entity,[role="listitem"],[role="option"]');
+      const contatos=itens.filter(el=>identifica(el)||!el.matches('[data-testid*="avatar" i],[data-testid*="presence" i]'));
+      const ambiguo=contatos.length>1&&contatos.some(el=>!enderecos(el).size);
       const emails=enderecos(linha);
-      if(emails.size||unicos.length)return {emails,quantidade:unicos.length};
+      if(emails.size||contatos.length)return {emails,quantidade:contatos.length,ambiguo};
     }
     return {emails:new Set(),quantidade:0};
   }
   for(const campo of entradas){
-    const {emails,quantidade}=linhaDe(campo);
+    const {emails,quantidade,ambiguo}=linhaDe(campo);
     const pendente=normalizar(campo.value||campo.innerText);
     if(campo!==para[0]){
       if(pendente||quantidade||emails.size)return 'cópias';
     }else{
-      if(quantidade>1||emails.size>1)return 'destinatário (mais de um contato)';
+      if(emails.size>1)return 'destinatário (endereços distintos no campo Para)';
+      if(ambiguo)return 'destinatário (mais de um contato, identificação incompleta)';
       if(!emails.size)return 'destinatário (endereço não visível no campo Para)';
       if(!emails.has(normalizar(destino))||pendente&&pendente!==normalizar(destino))return 'destinatário (endereço divergente ou pendente)';
     }
