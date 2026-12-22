@@ -35,7 +35,7 @@ test('registration cannot self-approve or become admin',async()=>{
 test('central login starts a revocable session and returns no hash',async()=>{
   await db.query("UPDATE platform_users SET ativo=true,role='admin' WHERE id=$1",[adminId]);
   const result=await request('/auth/login',{method:'POST',body:credentials});assert.equal(result.status,200);assert.ok(result.data.token);assert.equal(result.data.usuario.senha_hash,undefined);adminToken=result.data.token;
-  const me=await request('/auth/me',{token:adminToken});assert.equal(me.data.usuario.role,'admin');assert.deepEqual(me.data.applications.map(app=>app.id).sort(),['automacoes','eventos','radar360','regulatorio','rondas']);
+  const me=await request('/auth/me',{token:adminToken});assert.equal(me.data.usuario.role,'admin');assert.deepEqual(me.data.applications.map(app=>app.id).sort(),['automacoes','eventos','radar360','regulatorio','rondas','seguranca']);
 });
 test('unauthenticated requests cannot read, mutate, export or open legacy uploads',async()=>{
   for(const path of ['/rondas','/contracts','/admin/users','/eventos/export/csv'])assert.equal((await request(path)).status,401,path);

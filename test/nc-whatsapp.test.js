@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import wweb from 'whatsapp-web.js';
 import {setTimeout as esperar} from 'node:timers/promises';
-import {configurarNumeroWhatsApp,iniciarWhatsAppWeb,estadoWhatsAppWeb,fecharWhatsAppWeb,enviarWhatsAppWeb} from '../src/modules/regulatorio/whatsapp-web.js';
+import {configurarGrupoSSMA,configurarNumeroWhatsApp,iniciarWhatsAppWeb,estadoWhatsAppWeb,fecharWhatsAppWeb,enviarWhatsAppWeb} from '../src/modules/regulatorio/whatsapp-web.js';
 
 test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo plano',async t=>{
   const numero='5511000000000';
@@ -36,6 +36,19 @@ test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo 
   cliente.info={wid:{user:numero,_serialized:'conta'}};
   cliente.emit('ready');
   assert.equal((await enviarWhatsAppWeb(numero,'teste')).mensagemId,'conta-teste');
+  const grupo='123@g.us',mensagens=[];
+  const send=cliente.sendMessage;
+  cliente.sendMessage=async(...args)=>{mensagens.push(args.slice(0,2));return send(...args);};
+  await configurarGrupoSSMA(grupo,'link');
+  const msg={from:grupo,id:{_serialized:'1'},timestamp:Date.now()/1000};
+  cliente.emit('message',{...msg,fromMe:true});
+  cliente.emit('message',{...msg,from:'456@g.us'});
+  cliente.emit('message',msg);
+  cliente.emit('message',msg);
+  for(let i=0;i<50&&!mensagens.length;i++)await esperar(10);
+  await configurarGrupoSSMA('','');
+  assert.deepEqual(mensagens,[[grupo,'link']]);
+  cliente.sendMessage=send;
   const outro='5511222222222';
   assert.equal(await configurarNumeroWhatsApp(outro,'/estado'),false);
   assert.equal(await configurarNumeroWhatsApp(outro,'/enviar'),false);

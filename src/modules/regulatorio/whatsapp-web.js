@@ -4,7 +4,7 @@ import path from 'node:path';
 import {salaWhatsApp} from './sala-outlook.js';
 import {compartilhada,solicitar,filaSerial} from './sessao-central.js';
 const filaWhatsApp=filaSerial();
-let cliente;
+let cliente,grupoSSMA;
 let estado='desconectado';
 let qr;
 let iniciando,timer,saindo;
@@ -110,6 +110,20 @@ export function iniciarWhatsAppWeb(){
     });
     cliente=atual;
     let versaoQr=0;
+    atual.on('message',msg=>{
+      const config=grupoSSMA;
+      if(cliente!==atual||!config||config.ate<Date.now()||msg.fromMe||msg.from!==config.grupo||
+        !msg.id?._serialized||msg.timestamp*1000<config.inicio-2000)return;
+      const id=msg.id._serialized;
+      if(config.vistas.has(id))return;
+      config.vistas.add(id);
+      if(config.vistas.size>500)config.vistas.delete(config.vistas.values().next().value);
+      void filaWhatsApp(async()=>{
+        if(config!==grupoSSMA||config.ate<Date.now()||!webPronto()||await salaWhatsApp.emPareamento())return;
+        const envio=await enviarAgora(config.grupo,config.texto);
+        if(!envio.mensagemId)console.error('[SSMA] Link do grupo sem confirmação');
+      }).catch(()=>console.error('[SSMA] Falha ao responder no grupo'));
+    });
     atual.on('qr',async codigo=>{
       if(cliente!==atual)return;
       const versao=++versaoQr;
@@ -172,4 +186,30 @@ async function enviarAgora(destino,texto){
   }catch{
     return {estado:'Sem confirmação'};
   }
+}
+
+export async function configurarGrupoSSMA(grupo,texto){
+  if(compartilhada())return remoto('grupo-ssma',{grupo,texto});
+  if(!grupo){grupoSSMA=null;return;}
+  if(!/^\d+(?:-\d+)?@g\.us$/.test(grupo)||typeof texto!=='string'||texto.length>1500)throw Error();
+  if(grupoSSMA?.grupo!==grupo||grupoSSMA.texto!==texto){
+    grupoSSMA={grupo,texto,inicio:Date.now(),vistas:new Set()};
+  }
+  grupoSSMA.ate=Date.now()+45000;
+}
+
+export function manterLinkSSMA(grupo,texto,manual=false){
+  return filaWhatsApp(async()=>{
+    if(!webPronto()||!/^\d+(?:-\d+)?@g\.us$/.test(grupo))return {estado:'WhatsApp indisponível'};
+    if(compartilhada())return remoto('link-ssma',{grupo,texto,manual});
+    const chat=await cliente.getChatById(grupo);
+    if(!chat?.isGroup||chat.id._serialized!==grupo)return {estado:'Grupo indisponível'};
+    const ultima=chat.lastMessage;
+    if(!manual){
+      if(!ultima)return {estado:'Sem histórico'};
+      if(ultima.fromMe&&ultima.body===texto)return {estado:'Link em destaque'};
+      if(!ultima.timestamp||Date.now()-ultima.timestamp*1000<60000)return {estado:'Aguardando pausa'};
+    }
+    return enviarAgora(grupo,texto);
+  });
 }

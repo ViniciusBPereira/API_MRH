@@ -1,3 +1,4 @@
+import {publico,ssma} from './modules/seguranca/routes.js';
 import { igesp } from './modules/igesp/routes.js';
 import {regulatorios} from './modules/regulatorio/routes.js';
 import {tratativasOperacao} from './modules/regulatorio/links.js';
@@ -31,7 +32,9 @@ app.get('/api/health',(_req,res)=>res.json({status:'ok'}));
 app.get('/api/ready',async(_req,res)=>{try{await pool.query('SELECT 1 FROM platform_users LIMIT 1');res.json({status:'ready'});}catch{res.status(503).json({status:'unavailable'});}});
 app.use('/api/automation-agent',agentRoutes);
 app.use('/api/tratativas-operacao',tratativasOperacao);
+app.use('/api/ssma-publico',publico);
 app.use('/api',router);
+app.use('/api/seguranca',ssma);
 app.use('/api/regulatorio/igesp',igesp);
 app.use('/api/regulatorio',regulatorios);
 app.use('/api/automations',automations);
