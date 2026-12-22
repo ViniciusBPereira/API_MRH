@@ -1,3 +1,4 @@
+import {contaAtiva,lerRemetente} from './remetente-outlook.js';
 import {conferirComposicao} from './composicao-outlook.js';
 import {compartilhada,filaSerial,outlookCentral} from './sessao-central.js';
 import {urlSala,emPareamento,consultarSala,iniciarSala,encerrarSala} from './sala-outlook.js';
@@ -226,17 +227,15 @@ function validarPagina(page){
 export async function verificarConta(page,email){
   validarPagina(page);
   const esperada=email.toLowerCase();
-  const contaVisivel=(seletor,contaEsperada)=>[...document.querySelectorAll(seletor)].some(el=>el.getClientRects().length&&
-    [...(el.innerText||'').split('\n'),el.getAttribute('title')].some(valor=>valor?.trim().toLowerCase()===contaEsperada));
-  if(await page.evaluate(contaVisivel,conta,esperada))return;
-  const controle=await page.waitForSelector(botaoConta,{visible:true,timeout:4500}).catch(()=>null);
+  if(await page.evaluate(contaAtiva,conta,botaoConta,esperada))return;
+  const controle=await page.waitForSelector(botaoConta,{visible:true,timeout:9000}).catch(()=>null);
   if(!controle){
     validarPagina(page);
     throw new Error('A página do Outlook abriu, mas o controle da conta não apareceu. Confira avisos ou telas que ainda estejam abertas em Conectar Outlook.');
   }
   validarPagina(page);
   await controle.click();
-  const ativa=await page.waitForFunction(contaVisivel,{timeout:6000},conta,esperada).catch(()=>null);
+  const ativa=await page.waitForFunction(contaAtiva,{timeout:8000},conta,botaoConta,esperada).catch(()=>null);
   if(!ativa)throw new Error('Não foi possível confirmar a caixa remetente do Outlook. Confira a conta na sessão de pareamento.');
 }
 
@@ -267,32 +266,18 @@ async function clicarRotulo(page,rotulos,{alternancia=[]}={}){
   }finally{await control?.dispose();}
 }
 
-async function verificarRemetenteNoEditor(page,remetente){
+export async function verificarRemetenteNoEditor(page,remetente,{contaConfirmada=false}={}){
   validarPagina(page);
-  const conferir=(seletorCorpo,email)=>{
-    const corpo=[...document.querySelectorAll(seletorCorpo)].find(el=>el.getClientRects().length);
-    if(!corpo)return false;
-    let area=corpo.parentElement;
-    while(area&&!area.querySelector('input:is([aria-label="Subject" i],[aria-label="Assunto" i],[placeholder="Add a subject" i],[placeholder="Adicionar um assunto" i])')){
-      area=area.parentElement;
+  const esperado=remetente.trim().toLowerCase();
+  async function confere(){
+    const enderecos=await page.evaluate(lerRemetente,corpoCampo,assuntoCampo);
+    if(!enderecos?.length)return false;
+    if(enderecos.length!==1||enderecos[0]!==esperado){
+      throw Object.assign(new Error('Não foi possível confirmar a caixa remetente.'),{code:'REMETENTE_DIVERGENTE'});
     }
-    if(!area||area===document.body)return false;
-    return [...area.querySelectorAll('button,input,[role="button"],[role="combobox"],[aria-label],[data-testid]')].some(el=>{
-      if(!el.getClientRects().length||corpo.contains(el))return false;
-      const rotulos=[el.getAttribute('aria-label'),el.getAttribute('title'),el.innerText,el.getAttribute('data-testid')];
-      if(!rotulos.some(valor=>/^(de|from)(?:\s*:|\s*$)|^from[-_](field|label|address)$/i.test(valor?.trim()||'')))return false;
-      const pai=el.parentElement;
-      const linha=pai?.querySelector('input,[contenteditable="true"]')?null:pai;
-      const enderecos=[...rotulos,el.value,linha?.innerText,
-        ...Array.from(linha?.querySelectorAll('[title],[aria-label]')||[],n=>
-          [n.getAttribute('aria-label'),n.getAttribute('title')].join(' '))]
-        .flatMap(valor=>String(valor||'').match(/[^\s<>():,;]+@[^\s<>():,;]+\.[^\s<>():,;]+/gi)||[])
-        .map(valor=>valor.toLowerCase());
-      return new Set(enderecos).size===1&&enderecos.includes(email);
-    });
-  };
-  const esperado=remetente.toLowerCase();
-  if(await page.evaluate(conferir,corpoCampo,esperado))return;
+    return true;
+  }
+  if(await confere()||contaConfirmada)return;
   const mostrar=['mostrar de','exibir de','mostrar campo de','exibir campo de','mostrar o campo de','exibir o campo de','show from'];
   const alternancia={alternancia:['de','from']};
   if(!await clicarRotulo(page,mostrar,alternancia)){
@@ -300,9 +285,11 @@ async function verificarRemetenteNoEditor(page,remetente){
       await clicarRotulo(page,mostrar,alternancia);
     }
   }
-  const correto=await page.waitForFunction(conferir,{timeout:4000},corpoCampo,esperado).catch(()=>null);
-  if(!correto)throw new Error('Não foi possível confirmar a caixa remetente. Na janela do Outlook, abra Novo e-mail → Opções → Mostrar De e confira o endereço configurado.');
-  await correto.dispose();
+  for(let i=0;i<16;i++){
+    if(await confere())return;
+    await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  throw Object.assign(new Error('Não foi possível confirmar a caixa remetente. Abra Novo e-mail → Opções → Mostrar De.'),{code:'REMETENTE_AUSENTE'});
 }
 
 export async function verificarCaixa(page,remetente,{mesmaAba=false}={}){
@@ -336,7 +323,7 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   const editor=await page.waitForSelector(corpoCampo,{visible:true,timeout:tempo}).catch(()=>null);
   validarPagina(page);
   if(!editor)throw new Error('O editor do Outlook não abriu. Confira a sessão e os avisos da caixa.');
-  if(!contaConfirmada)await verificarRemetenteNoEditor(page,remetente);
+  await verificarRemetenteNoEditor(page,remetente,{contaConfirmada});
   await editor.focus();
   await page.keyboard.down('Control');
   await page.keyboard.press('A');

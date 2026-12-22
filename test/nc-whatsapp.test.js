@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import wweb from 'whatsapp-web.js';
 import {setTimeout as esperar} from 'node:timers/promises';
-import {iniciarWhatsAppWeb,estadoWhatsAppWeb,fecharWhatsAppWeb,enviarWhatsAppWeb} from '../src/modules/regulatorio/whatsapp-web.js';
+import {configurarNumeroWhatsApp,iniciarWhatsAppWeb,estadoWhatsAppWeb,fecharWhatsAppWeb,enviarWhatsAppWeb} from '../src/modules/regulatorio/whatsapp-web.js';
 
 test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo plano',async t=>{
   const numero='5511000000000';
@@ -16,7 +16,7 @@ test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo 
   wweb.Client=class extends EventEmitter{
     constructor(options){super();this.options=options;cliente=this;}
     async initialize(){this.emit('qr','codigo-de-teste');}
-    async destroy(){}
+    async destroy(){this.fechou=true;}
     async logout(){this.logoutChamado=true;}
     async sendMessage(id,body){return {id:{_serialized:id+'-'+body}};}
   };
@@ -36,6 +36,23 @@ test('QR exclusivo do admin, número autorizado e envio via Chromium em segundo 
   cliente.info={wid:{user:numero,_serialized:'conta'}};
   cliente.emit('ready');
   assert.equal((await enviarWhatsAppWeb(numero,'teste')).mensagemId,'conta-teste');
+  const outro='5511222222222';
+  assert.equal(await configurarNumeroWhatsApp(outro,'/estado'),false);
+  assert.equal(await configurarNumeroWhatsApp(outro,'/enviar'),false);
+  assert.equal(await configurarNumeroWhatsApp('','/conectar'),false);
+  assert.equal(estadoWhatsAppWeb().estado,'pronto');
+  const antigo=cliente;
+  assert.equal(await configurarNumeroWhatsApp(outro,'/conectar'),true);
+  assert.equal(antigo.fechou,true);
+  assert.equal(estadoWhatsAppWeb().estado,'desconectado');
+  iniciarWhatsAppWeb();
+  for(let i=0;i<100&&!estadoWhatsAppWeb(true).qr;i++)await esperar(20);
+  assert.ok(estadoWhatsAppWeb(true).qr);
+  antigo.emit('ready');
+  assert.equal(estadoWhatsAppWeb().estado,'parear');
+  cliente.info={wid:{user:outro,_serialized:'novo'}};
+  cliente.emit('ready');
+  assert.equal((await enviarWhatsAppWeb(outro,'teste')).mensagemId,'novo-teste');
   cliente.emit('disconnected');
   assert.equal(estadoWhatsAppWeb().estado,'desconectado');
 });

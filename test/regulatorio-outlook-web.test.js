@@ -4,7 +4,8 @@ import {mkdtemp,rmdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer';
-import {abrirOutlook,verificarConta,conectarOutlook,enviarNoNavegador,estadoOutlook,fecharOutlook,verificarConexaoOutlook} from '../src/modules/regulatorio/outlook-web.js';
+import {lerRemetente} from '../src/modules/regulatorio/remetente-outlook.js';
+import {verificarRemetenteNoEditor,abrirOutlook,verificarConta,conectarOutlook,enviarNoNavegador,estadoOutlook,fecharOutlook,verificarConexaoOutlook} from '../src/modules/regulatorio/outlook-web.js';
 
 const executavel=process.env.TEST_OUTLOOK_CHROMIUM;
 const remetente='regulatorio@example.test',destino='operacao@example.test';
@@ -139,4 +140,25 @@ test('exige novo login se a Microsoft mantiver a tela de autenticação',async()
     waitForFunction:async()=>{throw Object.assign(new Error(),{name:'TimeoutError'});}
   };
   await assert.rejects(abrirOutlook(pagina,'https://outlook.office.com/'),{code:'LOGIN_MICROSOFT'});
+});
+
+test('remetente no cabeçalho, fora do bloco de assunto e separado do contato Para',{skip:!executavel},async()=>{
+  const browser=await puppeteer.launch({headless:true,executablePath:executavel,args:['--no-sandbox']});
+  try{
+    const page=await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request',req=>req.respond({status:200,contentType:'text/html',body:'<div></div>'}));
+    await page.goto('https://outlook.cloud.microsoft/mail/0/');
+    await page.setContent('<button id="O365_MainLink_Me" aria-label="Minha conta (regulatorio@example.test)">Conta</button>');
+    await verificarConta(page,remetente);
+    const montar=de=>page.setContent('<section><header>'+de+
+      '<div><button aria-label="Para">Para</button><span title="regulatorio@example.test">Eu</span><input aria-label="Para"></div></header>'+
+      '<main><input aria-label="Assunto"><div contenteditable="true" aria-label="Corpo da mensagem">De: regulatorio@example.test</div></main></section>');
+    await montar('<div><button>De</button><span data-smtp-address="regulatorio@example.test">Regulatório</span></div>');
+    await verificarRemetenteNoEditor(page,remetente);
+    await montar('<div><button>De</button><span data-email="outra@example.test">Outra</span></div>');
+    await assert.rejects(verificarRemetenteNoEditor(page,remetente,{contaConfirmada:true}),{code:'REMETENTE_DIVERGENTE'});
+    await montar('<button>De</button>');
+    assert.deepEqual(await page.evaluate(lerRemetente,'[contenteditable]','input[aria-label="Assunto"]'),[]);
+  }finally{await browser.close();}
 });

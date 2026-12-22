@@ -7,7 +7,32 @@ const filaWhatsApp=filaSerial();
 let cliente;
 let estado='desconectado';
 let qr;
-let iniciando,timer;
+let iniciando,timer,saindo;
+
+// Somente a ligação privada do Backend pode iniciar uma troca. Consultas de
+// estado, listagens e envios nunca alteram a conta em uso.
+export async function configurarNumeroWhatsApp(numero,acao){
+  if(typeof numero!=='string'||!/^[1-9]\d{9,14}$/.test(numero))return false;
+  const anterior=process.env.NC_WHATSAPP_WEB_NUMBER;
+  if(anterior===numero)return true;
+  if(acao!=='/conectar'&&(anterior||acao!=='/estado'))return false;
+  if(anterior){
+    await fecharWhatsAppWeb();
+    // Se o navegador ainda estiver inicializando, aguarde o encerramento
+    // antes de aceitar outra conta, sem manter o socket ocupado indefinidamente.
+    if(iniciando){
+      let timerEspera;
+      try{
+        if(!await Promise.race([iniciando.then(()=>true),new Promise(resolve=>{
+          timerEspera=setTimeout(()=>resolve(false),10000);
+        })]))return false;
+      }finally{clearTimeout(timerEspera);}
+      await fecharWhatsAppWeb();
+    }
+  }
+  process.env.NC_WHATSAPP_WEB_NUMBER=numero;
+  return true;
+}
 // Os processos de perfis diferentes têm namespaces de PID diferentes.
 // Nunca apague um bloqueio de outro contêiner ou force o relançamento.
 export async function verificarPerfilWhatsApp(diretorio){
@@ -53,6 +78,7 @@ export async function fecharWhatsAppWeb(){
   cliente=null;
   qr=null;
   estado='desconectado';
+  await saindo;
   if(atual)await atual.destroy().catch(()=>{});
 }
 
@@ -93,10 +119,10 @@ export function iniciarWhatsAppWeb(){
     });
     atual.on('authenticated',()=>{if(cliente===atual){qr=null;estado='iniciando';}});
     atual.on('ready',()=>{
-      if(cliente!==atual)return;
+      if(cliente!==atual||saindo)return;
       if(atual.info?.wid?.user!==numero){
         estado='numero-incorreto';
-        void atual.logout().catch(()=>{});
+        if(!saindo)saindo=atual.logout().catch(()=>{}).finally(()=>{saindo=null;});
         return;
       }
       qr=null;estado='pronto';

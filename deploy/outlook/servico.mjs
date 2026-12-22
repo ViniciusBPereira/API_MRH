@@ -1,4 +1,4 @@
-import {iniciarWhatsAppWeb,fecharWhatsAppWeb,estadoWhatsAppWeb,enviarWhatsAppWeb,gruposWhatsAppWeb} from './regulatorio/whatsapp-web.js';
+import {configurarNumeroWhatsApp,iniciarWhatsAppWeb,fecharWhatsAppWeb,estadoWhatsAppWeb,enviarWhatsAppWeb,gruposWhatsAppWeb} from './regulatorio/whatsapp-web.js';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {readFile,rm,writeFile,chmod} from 'node:fs/promises';
@@ -87,8 +87,8 @@ async function executar(acao,dados){
   const {remetente,destino,assunto,texto}=dados;
   if(whatsapp){
     if(!/^[1-9]\d{9,14}$/.test(dados.numero))return {estado:'erro'};
-    if(process.env.NC_WHATSAPP_WEB_NUMBER&&process.env.NC_WHATSAPP_WEB_NUMBER!==dados.numero)return {estado:'numero-incorreto'};
-    process.env.NC_WHATSAPP_WEB_NUMBER=dados.numero;
+    if(process.env.NC_WHATSAPP_WEB_NUMBER!==dados.numero&&(sala||await pedido()))return {estado:'numero-incorreto'};
+    if(!await configurarNumeroWhatsApp(dados.numero,acao))return {estado:'numero-incorreto'};
     if(acao==='/conectar'||(acao==='/estado'&&!iniciado)){
       iniciado=true;
       iniciarWhatsAppWeb();
@@ -133,6 +133,8 @@ const server=http.createServer(async(req,res)=>{
   }catch(e){
     console.error('[sessao]',e.code||e.name);
     if(whatsapp)return responder({estado:req.url==='/enviar'?'Sem confirmação':'erro'});
+    if(e.code==='REMETENTE_DIVERGENTE')return responder({estado:'erro',mensagem:'O campo De mostra uma conta diferente da configurada ou mais de um endereço. Confira NC_OUTLOOK_ACCOUNT.'});
+    if(e.code==='REMETENTE_AUSENTE')return responder({estado:'erro',mensagem:'O endereço do remetente não apareceu. No Outlook, abra Novo e-mail → Opções → Mostrar De e confira se o endereço está visível.'});
     if(e.code==='COMPOSICAO_INVALIDA')return responder({estado:'bloqueado',mensagem:e.message});
     if(req.url==='/enviar'&&e.name==='Error'&&!e.code){
       return responder({estado:'bloqueado',mensagem:e.message.startsWith('O editor do Outlook')?
