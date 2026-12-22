@@ -1,3 +1,4 @@
+import {rh,entrevistas} from './modules/rh/routes.js';
 import {publico,ssma} from './modules/seguranca/routes.js';
 import { igesp } from './modules/igesp/routes.js';
 import {regulatorios} from './modules/regulatorio/routes.js';
@@ -33,7 +34,9 @@ app.get('/api/ready',async(_req,res)=>{try{await pool.query('SELECT 1 FROM platf
 app.use('/api/automation-agent',agentRoutes);
 app.use('/api/tratativas-operacao',tratativasOperacao);
 app.use('/api/ssma-publico',publico);
+app.use('/api/entrevista',entrevistas);
 app.use('/api',router);
+app.use('/api/rh',rh);
 app.use('/api/seguranca',ssma);
 app.use('/api/regulatorio/igesp',igesp);
 app.use('/api/regulatorio',regulatorios);

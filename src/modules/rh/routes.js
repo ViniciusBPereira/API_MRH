@@ -1,0 +1,117 @@
+import multer from 'multer';
+import {Router} from 'express';
+import {randomBytes} from 'node:crypto';
+import QRCode from 'qrcode';
+import pool from '../../config/db.js';
+import {permit} from '../../platform/auth.js';
+import {hasPermission} from '../../platform/catalog.js';
+import {sincronizarPortal} from './servidor.js';
+import {formulario,questoes,validar} from './entrevista.js';
+import {dia,erro,importar} from './portal.js';
+
+export const rh=Router(),entrevistas=Router();
+const hoje="(now() AT TIME ZONE 'America/Sao_Paulo')::date";
+const elegivel='NOT bloqueada AND respondido IS NULL AND ultimo_dia<='+hoje;
+const ativo=elegivel+' AND validade>now() AND convite=$1';
+const operar=permit('rh','operar'),sincronizar=permit('rh','sincronizar');
+
+entrevistas.use(async(req,res,next)=>{
+  const chave=req.get('X-Entrevista')||'';
+  if(!/^[a-f0-9]{64}$/.test(chave))erro('Link inválido ou encerrado.',410);
+  const {rows:[limite]}=await pool.query(`INSERT INTO platform_rate_limits(key,count,reset_at) VALUES($1,1,now()+interval '1 minute')
+    ON CONFLICT(key) DO UPDATE SET count=CASE WHEN platform_rate_limits.reset_at<now() THEN 1 ELSE platform_rate_limits.count+1 END,
+    reset_at=CASE WHEN platform_rate_limits.reset_at<now() THEN now()+interval '1 minute' ELSE platform_rate_limits.reset_at END RETURNING count`,['rh:'+req.ip]);
+  if(limite.count>120)erro('Aguarde um minuto e tente novamente.',429);
+  const {rows:[registro]}=await pool.query('SELECT dados FROM rh_entrevistas WHERE '+ativo,[chave]);
+  if(!registro)erro('Este link já foi usado, expirou ou está indisponível.',410);
+  req.entrevista={chave,dados:registro.dados};
+  next();
+});
+entrevistas.get('/',(req,res)=>res.json(formulario(req.entrevista.dados)));
+entrevistas.post('/',async(req,res)=>{
+  const {dados,chave}=req.entrevista;
+  let respostas;
+  try{respostas=validar(dados,req.body?.respostas);}catch(e){erro(e.message);}
+  const r=await pool.query('UPDATE rh_entrevistas SET respostas=$2,respondido=now(),convite=NULL,validade=NULL WHERE '+ativo+
+    ' AND dados=$3::jsonb',[chave,JSON.stringify(respostas),JSON.stringify(dados)]);
+  if(!r.rowCount)erro('O registro foi atualizado ou a entrevista já foi concluída. Reabra o link.',409);
+  res.sendStatus(204);
+});
+
+rh.use(permit('rh'));
+rh.post('/sincronizar',sincronizar,async(req,res)=>{
+  const lista=await sincronizarPortal(req.body);
+  if(!lista.length)erro('Nenhuma rescisão encontrada no período.');
+  res.json(await importar(pool,lista,req.user.id,'Servidor'));
+});
+const receber=multer({storage:multer.memoryStorage(),limits:{fileSize:24*1024*1024,files:1,fields:1}}).single('arquivo');
+rh.post('/importar',sincronizar,(req,res,next)=>receber(req,res,e=>{
+  if(e)res.status(400).json({mensagem:'Arquivo inválido ou muito grande. Reduza o período.'});else next();
+}),async(req,res)=>{
+  let lista;
+  try{lista=JSON.parse(req.file.buffer.toString('utf8'));}catch{erro('Arquivo de rescisões inválido.');}
+  if(!lista?.length)erro('Não há rescisões no arquivo.');
+  res.json(await importar(pool,lista,req.user.id,req.body.origem==='Portal'?'Portal':'Arquivo'));
+});
+
+function distribuicao(lista,campo){
+  const mapa=new Map();
+  for(const item of lista){
+    const valor=item.respostas[campo];
+    if(valor)mapa.set(valor,(mapa.get(valor)||0)+1);
+  }
+  return [...mapa].sort((a,b)=>b[1]-a[1]);
+}
+rh.get('/',async(req,res)=>{
+  const {de,ate,cr,diretor,gerente,busca,tempo,status}=req.query;
+  const cond=['NOT bloqueada'],valores=[];
+  function filtrar(sql,v){valores.push(v);cond.push(sql.replaceAll('?', '$'+valores.length));}
+  for(const valor of Object.values(req.query))if(typeof valor!=='string'||valor.length>220)erro('Filtro inválido.');
+  if((de&&!dia(de))||(ate&&!dia(ate))||(de&&ate&&de>ate))erro('Confira o intervalo de datas.');
+  if(de)filtrar('ultimo_dia>=?',de);
+  if(ate)filtrar('ultimo_dia<=?',ate);
+  for(const [k,v] of Object.entries({cr,diretor,gerente,tempo}))if(v)filtrar("dados->>'"+k+"'=?",v);
+  if(busca)filtrar("strpos(lower(concat_ws(' ',mrh,dados->>'nome',dados->>'matricula',dados->>'cr',dados->>'posto')),lower(?::text))>0",busca.trim());
+  const analise=hasPermission(req.user,'rh','respostas');
+  const {rows}=await pool.query(`SELECT mrh,dados,ultimo_dia::text AS dia,respondido,
+    CASE WHEN respondido IS NOT NULL THEN 'Respondida' WHEN ultimo_dia>${hoje} THEN 'Futura' ELSE 'Pendente' END AS status,
+    CASE WHEN convite IS NOT NULL AND validade>now() THEN validade END AS validade
+    ${analise?",respostas - 'comentario' AS respostas":''}
+    FROM rh_entrevistas WHERE ${cond.join(' AND ')} ORDER BY ultimo_dia DESC,mrh DESC`,valores);
+  const feitas=rows.filter(r=>r.respondido),pendentes=rows.filter(r=>r.status==='Pendente').length;
+  const lista=status?rows.filter(r=>r.status===status):rows;
+  const pagina=Math.max(1,Math.min(Number.parseInt(req.query.pagina)||1,Math.ceil(lista.length/25)));
+  const {rows:opcoes}=await pool.query(`SELECT DISTINCT dados->>'cr' cr,dados->>'diretor' diretor,dados->>'gerente' gerente FROM rh_entrevistas WHERE NOT bloqueada`);
+  const {rows:[ultima]}=await pool.query('SELECT criado,origem,gravadas,bloqueadas FROM rh_importacoes ORDER BY id DESC LIMIT 1');
+  const indicadores=analise?questoes.filter(([k,,op])=>op&&k!=='funcao').map(([k,titulo])=>({k,titulo,itens:distribuicao(feitas,k)})):[];
+  res.json({pagina,total:lista.length,ultima,opcoes,indicadores,
+    resumo:{total:rows.length,feitas:feitas.length,pendentes,futuras:rows.length-pendentes-feitas.length},
+    linhas:lista.slice((pagina-1)*25,pagina*25).map(({respostas,...r})=>r)});
+});
+rh.get('/:mrh/respostas',permit('rh','respostas'),async(req,res)=>{
+  const {rows:[r]}=await pool.query('SELECT respostas FROM rh_entrevistas WHERE mrh=$1 AND NOT bloqueada AND respondido IS NOT NULL',[req.params.mrh]);
+  if(!r)erro('Entrevista indisponível.',404);
+  res.json(questoes.filter(([k])=>k in r.respostas).map(([k,titulo])=>({titulo,valor:r.respostas[k]})));
+});
+rh.post('/:mrh/convite',operar,async(req,res)=>{
+  const url=new URL(process.env.RH_LINK_BASE_URL||process.env.NC_LINK_BASE_URL||'http://localhost:5173');
+  if(process.env.NODE_ENV==='production'&&url.protocol!=='https:')erro('Configure a URL HTTPS da plataforma.',503);
+  const base=url.origin+'/entrevista-desligamento#';
+  const {rows:[r]}=await pool.query(`UPDATE rh_entrevistas SET
+    convite=CASE WHEN validade>now() AND convite IS NOT NULL THEN convite ELSE $2 END,
+    validade=CASE WHEN validade>now() AND convite IS NOT NULL THEN validade ELSE now()+interval '30 days' END
+    WHERE mrh=$1 AND ${elegivel} RETURNING convite,validade`,[req.params.mrh,randomBytes(32).toString('hex')]);
+  if(!r)erro('Esta MRH não está disponível para entrevista.',409);
+  const link=base+r.convite;
+  res.json({link,validade:r.validade,qr:await QRCode.toDataURL(link,{width:480,margin:4,errorCorrectionLevel:'M'})});
+});
+rh.delete('/:mrh/convite',operar,async(req,res)=>{
+  const r=await pool.query('UPDATE rh_entrevistas SET convite=NULL,validade=NULL WHERE mrh=$1 AND convite=$2 AND respondido IS NULL',[req.params.mrh,req.body?.chave]);
+  if(!r.rowCount)erro('O convite já mudou ou a entrevista foi concluída.',409);
+  res.sendStatus(204);
+});
+for(const router of [rh,entrevistas])router.use((e,req,res,next)=>{
+  if(e.statusRh)return res.status(e.statusRh).json({mensagem:e.message});
+  if(e.code==='42P01')return res.status(503).json({mensagem:'Aplique a migração do RH no Backend.'});
+  next(e);
+});

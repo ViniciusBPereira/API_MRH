@@ -1,0 +1,110 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {setupDatabase} from './database.js';
+import {normalizar} from '../src/modules/rh/portal.js';
+import {formulario,validar,permanencia} from '../src/modules/rh/entrevista.js';
+const exemplo={DS_ID:9001,RA_FILIAL:'02',RA_MAT:'000123',RA_NOME:'Exemplo da Silva',RA_CPF:'00000000000',RA_SALARIO:12345,
+  DS_CR:'01234 ',CTT_DESC01:'Unidade exemplo',CTT_XNDIRE:'Diretoria A',CTT_XNGERE:'Gerência A',RA_ADMISSA:'20240101',
+  RJ_DESC:'VIGILANTE',DS_ID_PROCESSO_RESCISAO:4,TR_DESCRICAO:'PEDIDO DE DEMISSÃO',DS_ULTIMO_DIA_TRABALHO_EFETIVO:'20240312',DS_ULT_DIA_TRAB:'20240314'};
+test('RH • intervalo de experiência, campos sensíveis e ramificação da dispensa',()=>{
+  const [p]=normalizar([exemplo]);
+  assert.equal(p.ultimo,'2024-03-12');
+  assert.equal(p.dados.tempo,'Até 3 meses');
+  assert.equal(permanencia('2024-01-31','2024-05-01'),'Até 1 ano');
+  assert.equal(permanencia('2020-01-01','2023-01-02'),'Acima de 3 anos');
+  assert.doesNotMatch(JSON.stringify(p),/00000000000|12345|SALARIO|CPF/);
+  assert.throws(()=>normalizar([exemplo,exemplo]),/mesma MRH/);
+  const form=formulario(p.dados);
+  const resp=Object.fromEntries(form.perguntas.map(q=>[q.id,q.opcoes?.[0]||'']));
+  assert.throws(()=>validar(p.dados,{...resp,esclarecido:''}),/esclarecido/);
+  assert.equal(validar(p.dados,{...resp,...form.iniciais}).esclarecido,undefined);
+});
+test('RH • acesso explícito, importação, QR, convite único, respostas e indicadores',async t=>{
+  process.env.NODE_ENV='test';process.env.JWT_SECRET='chave-somente-para-teste-1234567890123456';
+  const db=await setupDatabase();
+  const {default:app}=await import('../src/app.js');
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(async()=>{server.close();await db.close();});
+  let token='',chave='';
+  async function api(status,path,body,method=body?'POST':'GET'){
+    const headers={};
+    if(path.startsWith('/rh')&&token)headers.Authorization='Bearer '+token;
+    if(chave)headers['X-Entrevista']=chave;
+    if(body&&!(body instanceof FormData)){headers['Content-Type']='application/json';body=JSON.stringify(body);}
+    const r=await fetch('http://127.0.0.1:'+server.address().port+'/api'+path,{method,headers,body});
+    const data=await r.text();
+    assert.equal(r.status,status,path+' '+data.slice(0,120));
+    return data?JSON.parse(data):null;
+  }
+  await api(401,'/rh');
+  const cred={nome:'Administrador fictício',email:'rh@example.test',senha:'Senha-ficticia-789'};
+  await api(202,'/auth/register',cred);
+  await db.query("UPDATE platform_users SET ativo=true,role='admin' WHERE email=$1",[cred.email]);
+  token=(await api(200,'/auth/login',cred)).token;
+  await api(403,'/rh');
+  await api(403,'/rh/sincronizar',{});
+  const permitir=features=>db.query('UPDATE platform_users SET permissions=$1 WHERE email=$2',[JSON.stringify({rh:features}),cred.email]);
+  const todas=['view','sincronizar','operar','respostas'];
+  await permitir(todas);
+  await api(400,'/rh/sincronizar',{de:'2024-02-30',ate:'2024-03-01'});
+  const enviar=async(registros,status=200)=>{
+    const body=new FormData();body.set('arquivo',new Blob([JSON.stringify(registros)]),'mrh.json');body.set('origem','Portal');
+    return api(status,'/rh/importar',body);
+  };
+  const lote=[exemplo,{...exemplo,DS_ID:9002,DS_ULTIMO_DIA_TRABALHO_EFETIVO:'20990101'},
+    {...exemplo,DS_ID:9003,DS_ID_PROCESSO_RESCISAO:13}];
+  assert.equal((await enviar(lote)).bloqueadas,1);
+  await enviar([{...exemplo,RA_MAT:'nova'}],400);
+  assert.equal((await api(200,'/rh?busca=Exemplo&cr=01234&de=2024-01-01&ate=2024-12-31')).total,1);
+  await api(409,'/rh/9002/convite',{});
+  await api(409,'/rh/9003/convite',{});
+  const url='/rh/9001/convite';
+  const convite=await api(200,url,{});
+  assert.match(convite.qr,/^data:image\/png;base64,/);
+  assert.equal((await api(200,url,{})).link,convite.link);
+  chave=convite.link.split('#')[1];
+  await api(204,url,{chave},'DELETE');
+  await api(410,'/entrevista');
+  chave=(await api(200,url,{})).link.split('#')[1];
+  const form=await api(200,'/entrevista');
+  assert.equal(form.primeiroNome,'Exemplo');
+  assert.doesNotMatch(JSON.stringify(form),/da Silva|000123|00000000000|Gerência A/);
+  await api(400,'/entrevista',{respostas:{}});
+  const respostas={...Object.fromEntries(form.perguntas.map(q=>[q.id,q.opcoes?.[0]||''])),...form.iniciais,comentario:'Teste de comentário'};
+  await api(204,'/entrevista',{respostas});
+  await api(410,'/entrevista',{respostas});
+  await api(409,url,{});
+  await enviar(lote);
+  const painel=await api(200,'/rh');
+  assert.deepEqual(painel.resumo,{total:2,feitas:1,pendentes:0,futuras:1});
+  assert.equal(painel.indicadores.find(q=>q.k==='motivo').itens[0][1],1);
+  assert.doesNotMatch(JSON.stringify(painel),/Teste de comentário/);
+  assert.ok((await api(200,'/rh/9001/respostas')).some(q=>q.valor==='Teste de comentário'));
+  await permitir(['view']);
+  assert.deepEqual((await api(200,'/rh')).indicadores,[]);
+  await api(403,'/rh/9001/respostas');
+  await api(403,url,{});
+  await enviar(lote,403);
+});
+test('RH • servidor consulta por período, isola credenciais e fecha a sessão',async t=>{
+  const {sincronizarPortal}=await import('../src/modules/rh/servidor.js');
+  const periodo={de:'2026-01-01',ate:'2026-01-31'};
+  const env=process.env;
+  process.env={...env,RH_PORTAL_USUARIO:'teste',RH_PORTAL_SENHA:'fictícia'};
+  t.after(()=>{process.env=env;});
+  let fechou=false;
+  const pagina={goto:async()=>{},waitForSelector:async()=>{},url:()=> 'https://portal.gpssa.com.br/GPS/Login.aspx',
+    type:async()=>{},click:async()=>{},waitForFunction:async()=>{},
+    evaluate:async(fn,args)=>{
+      assert.deepEqual(args,{de:'20260101',ate:'20260131'});
+      return {data:[exemplo]};
+    }};
+  const resultado=await sincronizarPortal(periodo,async opts=>{
+    assert.equal(opts.env.RH_PORTAL_SENHA,undefined);
+    return {newPage:async()=>pagina,close:async()=>{fechou=true;}};
+  });
+  assert.deepEqual(resultado,[exemplo]);
+  assert.ok(fechou);
+  await assert.rejects(sincronizarPortal(periodo),/Aguarde/);
+});
