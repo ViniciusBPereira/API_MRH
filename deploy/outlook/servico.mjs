@@ -1,4 +1,4 @@
-import {configurarGrupoSSMA,manterLinkSSMA,configurarNumeroWhatsApp,iniciarWhatsAppWeb,fecharWhatsAppWeb,estadoWhatsAppWeb,enviarWhatsAppWeb,gruposWhatsAppWeb} from './regulatorio/whatsapp-web.js';
+import {configurarNumeroWhatsApp,iniciarWhatsAppWeb,fecharWhatsAppWeb,estadoWhatsAppWeb,enviarWhatsAppWeb,gruposWhatsAppWeb} from './regulatorio/whatsapp-web.js';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {readFile,rm,writeFile,chmod} from 'node:fs/promises';
@@ -94,14 +94,6 @@ async function executar(acao,dados){
       iniciarWhatsAppWeb();
     }
     if(['/estado','/conectar'].includes(acao))return estadoWhatsAppWeb(true);
-    if(acao==='/grupo-ssma'){
-      await configurarGrupoSSMA(dados.grupo,texto);
-      return {estado:'ok'};
-    }
-    if(acao==='/link-ssma'&&typeof texto==='string'&&texto.length<1500){
-      if(sala||await pedido())return {estado:'Sala aberta'};
-      return manterLinkSSMA(dados.grupo,texto,dados.manual===true);
-    }
     if(acao==='/grupos'){
       if(sala||await pedido())return {estado:'sala'};
       const {estado}=estadoWhatsAppWeb();

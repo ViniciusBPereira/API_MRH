@@ -20,9 +20,10 @@ const migrations = [
   '018-reg-igesp',
   '019-igesp-notificacoes',
   '020-seguranca',
+  '021-ssma-gerentes',
 ];
 
-export async function migrate(pool) {
+export async function migrate(pool,{somenteGerentes=false}={}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -35,7 +36,11 @@ export async function migrate(pool) {
       )
     `);
 
-    for (const name of migrations) {
+    if(somenteGerentes){
+      const anterior=await client.query("SELECT 1 FROM platform_migrations WHERE name='020-seguranca'");
+      if(!anterior.rowCount)throw Error('Execute npm run migrate para ativar o SSMA.');
+    }
+    for (const name of somenteGerentes?['021-ssma-gerentes']:migrations) {
       const applied = await client.query('SELECT 1 FROM platform_migrations WHERE name=$1', [name]);
       if (applied.rowCount) continue;
 
