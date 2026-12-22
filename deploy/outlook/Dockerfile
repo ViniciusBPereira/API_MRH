@@ -11,7 +11,7 @@ COPY --from=deps /opt/mrh /opt/mrh
 COPY src/modules/regulatorio/ /opt/mrh/regulatorio/
 COPY src/modules/igesp/outlook.js /opt/mrh/igesp/outlook.js
 COPY deploy/outlook/policies.json /etc/chromium/policies/managed/policies.json
-COPY deploy/outlook/servico.mjs /opt/mrh/
+COPY deploy/outlook/servico.mjs deploy/outlook/testar-chromium.mjs /opt/mrh/
 RUN sed -i '/^command=.*chromium/,/^stopsignal=/{ /^stopsignal=/!d; }' /etc/neko/supervisord/chromium.conf && \
     sed -i '/^\[program:chromium\]/a command=/usr/local/bin/node /opt/mrh/servico.mjs' /etc/neko/supervisord/chromium.conf && \
     sed -i '/^\[program:neko\]/a autostart=false' /etc/neko/supervisord.conf && \
@@ -19,5 +19,7 @@ RUN sed -i '/^command=.*chromium/,/^stopsignal=/{ /^stopsignal=/!d; }' /etc/neko
     grep -q '^autostart=false' /etc/neko/supervisord.conf && \
     grep -q '^command=/usr/local/bin/node' /etc/neko/supervisord/chromium.conf && \
     test "$(id -u neko)" = 1000 && node --version
+# Detecta políticas incompatíveis com a automação antes de substituir a imagem ativa.
+RUN su -s /bin/sh neko -c 'node /opt/mrh/testar-chromium.mjs --headless'
 HEALTHCHECK NONE
 CMD ["/usr/bin/supervisord","-c","/etc/neko/supervisord.conf"]

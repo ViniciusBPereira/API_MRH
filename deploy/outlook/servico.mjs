@@ -49,6 +49,7 @@ async function fecharSala(){
 }
 async function acompanhar(){
   if(encerrando)return;
+  let etapa='pedido';
   try{
     const p=await pedido();
     if(sala&&(sala.id!==p?.id||sala.terminou))await fecharSala();
@@ -56,11 +57,14 @@ async function acompanhar(){
       ocupado=true;
       try{
         if(!whatsapp){
+          etapa='iniciar Chromium e obter aba';
           const page=await navegador();
+          etapa='ativar aba';
           await page.bringToFront();
           await page.goto(inicio,{waitUntil:'domcontentloaded',timeout:20000}).catch(()=>{});
         }
         if(encerrando||(await pedido())?.id!==p.id)return;
+        etapa='iniciar sala';
         await writeFile(perfil+'/.nc-ativa',p.id,{flag:'wx'});
         const proc=spawn('/usr/bin/neko',['serve','--server.static','/var/www'],{stdio:'ignore',
           env:{...process.env,NEKO_MEMBER_MULTIUSER_USER_PASSWORD:p.chave,
@@ -74,7 +78,7 @@ async function acompanhar(){
       const ok=await fetch('http://127.0.0.1:8080/health',{signal:AbortSignal.timeout(1200)}).then(r=>r.ok,()=>false);
       if(ok&&sala&&!encerrando){await writeFile(perfil+'/.nc-pronta','',{flag:'wx'});sala.pronta=true;}
     }
-  }catch(e){console.error('[sala]',e.code||e.name);}
+  }catch(e){console.error('[sala]',etapa,e.code||e.name);}
   finally{if(!encerrando)setTimeout(acompanhar,800);}
 }
 
