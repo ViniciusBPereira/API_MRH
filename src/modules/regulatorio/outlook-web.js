@@ -1,3 +1,4 @@
+import {anexarPdf,anexoPronto} from './anexo-ssma.js';
 import {contaAtiva,lerRemetente} from './remetente-outlook.js';
 import {conferirComposicao} from './composicao-outlook.js';
 import {compartilhada,filaSerial,outlookCentral} from './sessao-central.js';
@@ -343,38 +344,51 @@ export async function diagnosticarPara(page,remetente){
   return amostras;
 }
 
-export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
+export async function enviarNoNavegador(page,{remetente,destino,assunto,texto,pdf}){
   const {editor,contaConfirmada}=await abrirEditor(page,{remetente,destino,assunto});
   await verificarRemetenteNoEditor(page,remetente,{contaConfirmada});
   await editor.focus();
   await page.keyboard.down('Control');
   await page.keyboard.press('A');
   await page.keyboard.up('Control');
-  await page.keyboard.type(texto);
+  if(pdf)await page.keyboard.sendCharacter(texto);
+  else await page.keyboard.type(texto);
   await page.keyboard.press('Enter');
 
   const campos={assuntoCampo,corpoCampo,destino,assunto,texto};
   // A resolução do contato e a habilitação do botão são assíncronas. Só o exame é repetido.
-  let botao,envio;
-  for(let tentativa=0;tentativa<=16;tentativa++){
-    validarPagina(page);
-    botao=await page.evaluateHandle(conferirComposicao,{...campos,rastrear:tentativa===16});
-    envio=botao.asElement();
-    if(envio)break;
-    const resultado=await botao.jsonValue();
-    const campo=resultado?.motivo||resultado;
-    await botao.dispose();
-    if(tentativa===16){
-      const erro=new Error('O Outlook não permitiu confirmar '+campo+'. Envio interrompido antes do clique.');
-      erro.code='COMPOSICAO_INVALIDA';
-      if(resultado?.diagnostico)erro.diagnostico=resultado.diagnostico;
-      throw erro;
+  const confirmar=async()=>{
+    let botao,envio;
+    const limite=pdf?60:16;
+    for(let tentativa=0;tentativa<=limite;tentativa++){
+      validarPagina(page);
+      botao=await page.evaluateHandle(conferirComposicao,{...campos,rastrear:tentativa===limite});
+      envio=botao.asElement();
+      if(envio)break;
+      const resultado=await botao.jsonValue();
+      const campo=resultado?.motivo||resultado;
+      await botao.dispose();
+      if(tentativa===limite){
+        const erro=new Error('O Outlook não permitiu confirmar '+campo+'. Envio interrompido antes do clique.');
+        erro.code='COMPOSICAO_INVALIDA';
+        if(resultado?.diagnostico)erro.diagnostico=resultado.diagnostico;
+        throw erro;
+      }
+      await new Promise(resolve=>setTimeout(resolve,250));
     }
-    await new Promise(resolve=>setTimeout(resolve,250));
+    return botao;
+  };
+  let botao=await confirmar();
+  if(pdf){
+    await botao.dispose();
+    validarPagina(page);
+    await anexarPdf(page,editor,pdf);
+    botao=await confirmar();
+    if(!await page.evaluate(anexoPronto,pdf.nome))throw Object.assign(Error('Anexo ausente'),{code:'ANEXO_SSMA'});
   }
   validarPagina(page);
   try{
-    await envio.click();
+    await botao.asElement().click();
     await page.waitForFunction(()=>[...document.querySelectorAll('[role="alert"], [role="status"], [aria-live]')]
       .some(el=>/\b(message sent|mensagem enviada|email enviado|e-mail enviado)\b/i.test(el.innerText||'')),
     {timeout:tempo});
@@ -395,10 +409,10 @@ export function diagnosticarOutlook(){
 
 export function enviarEmailOutlook(destino,assunto,texto,formato={}){
   return filaEmail(async()=>{
-    if(!compartilhada())return enviarLocal(destino,assunto,texto);
+    if(!compartilhada())return formato.pdf?'O SSMA exige o serviço compartilhado.':enviarLocal(destino,assunto,texto);
     if(!outlookAtivo()||!perfilValido())return 'Configure a sessão central do Outlook.';
     if(await emPareamento())return 'O Outlook está em pareamento.';
-    const result=await outlookCentral('enviar',{destino,assunto,texto,html:formato.html,trechos:formato.trechos});
+    const result=await outlookCentral(formato.pdf?'enviar-ssma':'enviar',{destino,assunto,texto,pdf:formato.pdf,html:formato.html,trechos:formato.trechos});
     if(result.estado==='erro'&&conexao)atualizar(conexao,'erro',result.mensagem);
     return result.mensagem;
   });

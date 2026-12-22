@@ -84,7 +84,8 @@ test('Chromium local confirma a composição antes de clicar uma única vez em e
         <div><span title="D1">Contato</span><div contenteditable="true" aria-label="Para"></div></div>
         <input aria-label="Assunto" value="A1">
         <div contenteditable="true" aria-label="Corpo da mensagem">Assinatura do teste</div>
-        <span id="retorno" role="alert"></span></div>
+        <input type="file" hidden onchange="document.querySelector('#arquivo').textContent=this.files[0].name">
+          <span id="arquivo"></span><span id="retorno" role="alert"></span></div>
         <script>window.confirma=C1</script>`.replace('D1',para).replace('A1',decodeURIComponent(url.search.split('&subject=')[1])).replace('C1',String(confirmar)).replace('R1',caixa):
         usarCampoDe?'<main>Caixa de entrada moderna</main>':
         `<button id="O365_MainLink_Me" onclick="document.getElementById('mectrl_currentAccount_secondary').hidden=false">Conta</button>
@@ -100,6 +101,11 @@ test('Chromium local confirma a composição antes de clicar uma única vez em e
     assert.doesNotMatch(JSON.stringify(diagnostico),/@|example|Contato|Assinatura/);
     assert.equal(await enviarNoNavegador(page,mensagem),'Outlook confirmou o envio.');
     assert.equal(await page.title(),'Clicou');
+    const pdf={nome:'SSMA-4-123456789abc.pdf',base64:Buffer.from('%PDF-1.4').toString('base64')};
+    assert.equal(await enviarNoNavegador(page,{...mensagem,texto:'Olá, gerente.\n\nComunicação do SSMA.',pdf}),'Outlook confirmou o envio.');
+    assert.equal(await page.$eval('#arquivo',el=>el.innerText),pdf.nome);
+    await assert.rejects(enviarNoNavegador(page,{...mensagem,pdf:{...pdf,base64:'x'}}),{code:'ANEXO_SSMA'});
+    assert.notEqual(await page.title(),'Clicou');
     para='offline'+remetente+' &lt;'+remetente+'&gt;';
     assert.equal(await enviarNoNavegador(page,{...mensagem,destino:remetente,assunto:'Teste MRH'}),'Outlook confirmou o envio.');
     para='outro@example.test &lt;'+remetente+'&gt;';

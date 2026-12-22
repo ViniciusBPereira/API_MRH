@@ -1,3 +1,4 @@
+import {conteudo} from '../src/modules/seguranca/relatorio.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -57,7 +58,19 @@ test('SSMA • fluxo público, autorização, comunicação única, alertas e ac
   for(let i=0;i<2;i++)await api(201,'ssma-publico/comunicar',null,form);
   await api(200,'seguranca/gerentes',admin,{linhas:[{...linhas[0],email:'novo@example.test'}]},'PUT');
   let mensagem;
-  await entregar('email',config,async(d,a,t)=>{mensagem={d,a,t};return 'Outlook confirmou o envio.';});
+  let enviosEmail=0;
+  const enviarEmail=async(d,a,t,{pdf})=>{enviosEmail++;mensagem={d,a,t,pdf};return 'Outlook confirmou o envio.';};
+  await entregar('email',config,enviarEmail,undefined,async(caso,interno)=>{
+    assert.equal(interno,false);
+    const html=conteudo(caso,interno);
+    for(const valor of ['Pessoa','345','Mão','UPA','Afastado','Sem câmera','Relato'])assert.ok(html.includes(valor));
+    assert.doesNotMatch(html,/Tratativa do SSMA/);
+    return Buffer.from('%PDF-1.4');
+  });
+  await entregar('email',config,enviarEmail);
+  assert.equal(enviosEmail,1);
+  assert.match(mensagem.pdf.nome,/^SSMA-\d+-[a-f0-9]{12}\.pdf$/);
+  assert.equal(Buffer.from(mensagem.pdf.base64,'base64').toString(),'%PDF-1.4');
   assert.equal(mensagem.d,'maria@example.test');
   assert.match(mensagem.t,/Maria.*345.*tratativa/s);
   assert.doesNotMatch(mensagem.t,/Pessoa|Afastado|11999999999/);
@@ -66,6 +79,10 @@ test('SSMA • fluxo público, autorização, comunicação única, alertas e ac
   assert.equal(casos.length,1);
   assert.deepEqual(casos[0].alertas,{email:'Confirmado'});
   const path='seguranca/'+pedido;
+  await api(401,path+'/relatorio.pdf');
+  await api(401,path+'/alertas');
+  await api(200,path+'/alertas',admin);
+  await api(404,'seguranca/'+randomUUID()+'/relatorio.pdf',admin);
   const caso=await api(200,path,admin);
   assert.equal(caso.acesso,undefined);
   const saude={saude:'Retorno',nota:'Teste',acesso};
@@ -77,6 +94,17 @@ test('SSMA • fluxo público, autorização, comunicação única, alertas e ac
   dados.revisao++;
   await api(204,path,admin,dados,'PUT');
   await api(404,'ssma-publico/saude',null,saude);
+  const encerrado=await api(200,path,admin);
+  const relatorio=conteudo(encerrado,true);
+  assert.match(relatorio,/Relato.*Tratativa do SSMA.*Encerrado.*Depoimento.*Histórico/s);
+  assert.doesNotMatch(conteudo(encerrado),/Tratativa do SSMA|Encerrado|Histórico/);
+  assert.ok(conteudo({...encerrado,dados:{descricao:'<img src=x>'}}).includes('&lt;img src=x&gt;'));
+  if(process.env.SSMA_CHROMIUM){
+    const pdf=await fetch('http://127.0.0.1:'+server.address().port+'/api/'+path+'/relatorio.pdf',{headers:{Authorization:'Bearer '+admin}});
+    assert.equal(pdf.status,200);
+    assert.equal(pdf.headers.get('content-type'),'application/pdf');
+    assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0,5).toString(),'%PDF-');
+  }
   assert.equal((await api(200,'seguranca',admin)).casos[0].depoimento,true);
 
   await api(400,'seguranca/config',admin,{...config,avisarGrupo:true},'PUT');
@@ -85,6 +113,10 @@ test('SSMA • fluxo público, autorização, comunicação única, alertas e ac
   const novo=randomUUID();
   form.set('pedido',novo);form.set('acesso','b'.repeat(64));
   for(let i=0;i<2;i++)await api(201,'ssma-publico/comunicar',null,form);
+  let disparos=0;
+  await entregar('email',comGrupo,async()=>{disparos++;},undefined,async()=>{throw Error();});
+  await entregar('email',comGrupo,async()=>{disparos++;});
+  assert.equal(disparos,0);
   const envios=[];
   const enviar=async(d,a,t)=>{envios.push({d,a,t});return 'Enviado pelo WhatsApp Web';};
   await entregar('grupo',comGrupo,enviar);

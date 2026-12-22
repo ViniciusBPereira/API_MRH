@@ -1,3 +1,4 @@
+import {gerarPdf} from './relatorio.js';
 import {Router} from 'express';
 import multer from 'multer';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
@@ -152,6 +153,21 @@ ssma.get('/',async(req,res)=>{
     (SELECT jsonb_object_agg(canal,estado) FROM ssma_alertas WHERE acidente=a.id) alertas
     FROM ssma_acidentes a ORDER BY criado DESC`);
   res.json({casos:rows,saudes,tipos,etapas,medidas,feriados:(await dadosConfig()).feriados||''});
+});
+ssma.get('/:id/relatorio.pdf',async(req,res)=>{
+  const {rows:[caso]}=await pool.query(`SELECT protocolo,ocorrido,criado,dados,tratamento,historico,etapa,classificado,encerrado
+    FROM ssma_acidentes WHERE id=$1`,[req.params.id]);
+  if(!caso)return res.sendStatus(404);
+  caso.anexos=(await pool.query('SELECT tipo,criado FROM ssma_anexos WHERE acidente=$1 ORDER BY criado',[req.params.id])).rows;
+  caso.foto=caso.anexos.some(a=>a.tipo==='Foto do local');
+  try{
+    const pdf=await gerarPdf(caso,true);
+    res.attachment('SSMA-'+caso.protocolo+'-tratativa.pdf').type('application/pdf').send(pdf);
+  }catch{return erro(res,503,'Não foi possível gerar o relatório. Verifique o Chromium do Backend.');}
+});
+ssma.get('/:id/alertas',async(req,res)=>{
+  const {rows}=await pool.query('SELECT canal,estado,detalhe,tentativas,atualizado FROM ssma_alertas WHERE acidente=$1',[req.params.id]);
+  res.json(rows);
 });
 ssma.get('/:id',async(req,res)=>{
   const {rows:[caso]}=await pool.query(`SELECT id,protocolo,criado,ocorrido,dados,tratamento,etapa,historico,revisao,classificado,encerrado

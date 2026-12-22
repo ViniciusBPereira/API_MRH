@@ -106,8 +106,10 @@ async function executar(acao,dados){
     }
     throw Error();
   }
-  if(!remetente||!['/enviar','/verificar','/diagnosticar'].includes(acao))throw Error();
+  if(!remetente||!['/enviar','/enviar-ssma','/verificar','/diagnosticar'].includes(acao))throw Error();
   if(sala||await pedido())return {estado:'ocupado',mensagem:'O Outlook está em pareamento.'};
+  const ssma=acao==='/enviar-ssma';
+  if(ssma&&(!dados.pdf||dados.html))throw Object.assign(Error(),{code:'ANEXO_SSMA'});
   const base=await navegador();
   if(acao==='/verificar'){
     const local=new URL(base.url());
@@ -129,13 +131,19 @@ async function executar(acao,dados){
   const page=await browser.newPage();
   try{
     const mensagem=dados.html?await enviarNaPagina(page,remetente,dados):
-      await enviarNoNavegador(page,{remetente,destino,assunto,texto});
+      await enviarNoNavegador(page,{remetente,destino,assunto,texto,pdf:ssma?dados.pdf:undefined});
     return {estado:mensagem==='Outlook confirmou o envio.'?'conectado':'incerto',mensagem};
   }finally{await page.close().catch(()=>{});}
 }
 const server=http.createServer(async(req,res)=>{
   const responder=valor=>res.end(JSON.stringify(valor));
   if(whatsapp&&ocupado&&req.url==='/estado'){req.resume();return responder(estadoWhatsAppWeb(true));}
+  // Aguarda a operação atual, sem repetir a solicitação de envio.
+  if(!whatsapp&&req.url==='/enviar-ssma'&&req.method==='POST'){
+    const limite=Date.now()+30000;
+    while(ocupado&&!encerrando&&!req.destroyed&&Date.now()<limite)await esperar(200);
+    if(req.destroyed)return;
+  }
   if(ocupado||encerrando||req.method!=='POST')return responder({estado:'ocupado',mensagem:'Aguarde o Chromium terminar a operação.'});
   ocupado=true;
   try{
@@ -150,7 +158,8 @@ const server=http.createServer(async(req,res)=>{
     if(e.code==='REMETENTE_DIVERGENTE')return responder({estado:'erro',mensagem:'O campo De mostra uma conta diferente da configurada ou mais de um endereço. Confira NC_OUTLOOK_ACCOUNT.'});
     if(e.code==='REMETENTE_AUSENTE')return responder({estado:'erro',mensagem:'O endereço do remetente não apareceu. No Outlook, abra Novo e-mail → Opções → Mostrar De e confira se o endereço está visível.'});
     if(e.code==='COMPOSICAO_INVALIDA')return responder({estado:'bloqueado',mensagem:e.message});
-    if(req.url==='/enviar'&&e.name==='Error'&&!e.code){
+    if(e.code==='ANEXO_SSMA')return responder({estado:'bloqueado',mensagem:'O Outlook não confirmou o anexo PDF. E-mail não enviado.'});
+    if(['/enviar','/enviar-ssma'].includes(req.url)&&e.name==='Error'&&!e.code){
       return responder({estado:'bloqueado',mensagem:e.message.startsWith('O editor do Outlook')?
         'O editor do Outlook não abriu. Verifique os avisos na caixa de entrada.':
         e.message.startsWith('Não foi possível confirmar a caixa')?

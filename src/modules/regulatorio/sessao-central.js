@@ -15,7 +15,7 @@ export function filaSerial(){
 export function solicitar(acao,dados={},perfil=process.env.NC_OUTLOOK_PROFILE){
   return new Promise((resolve,reject)=>{
     const req=http.request({socketPath:path.join(perfil,'.mrh.sock'),method:'POST',path:'/'+acao,
-      headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(105000)},res=>{
+      headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(acao==='enviar-ssma'?210000:105000)},res=>{
       let body='';
       res.setEncoding('utf8');
       res.on('data',chunk=>body+=chunk);
@@ -36,6 +36,6 @@ export async function outlookCentral(acao,dados={}){
   catch(e){
     const indisponivel=['ENOENT','ECONNREFUSED','EACCES'].includes(e.code);
     return {estado:'erro',mensagem:indisponivel?'O serviço outlook-login está indisponível. Confira o deploy e o volume compartilhado.':
-      acao==='enviar'?'Envio sem confirmação. Confira Itens Enviados antes de repetir.':'Falha ao verificar o Chromium do servidor.'};
+      acao.startsWith('enviar')?'Envio sem confirmação. Confira Itens Enviados antes de repetir.':'Falha ao verificar o Chromium do servidor.'};
   }
 }

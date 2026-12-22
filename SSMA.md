@@ -15,3 +15,11 @@ Use dados fictícios, grupo e e-mail de teste autorizados. A liderança se ident
 O WhatsApp recebe somente o aviso de nova ocorrência no grupo configurado, com acesso ao caso em /seguranca?caso=UUID#tratativa. O técnico sem sessão passa pelo login ou cadastro e precisa de aprovação. Após a aprovação pode entrar na mesma tela ou reabrir o aviso. O e-mail usa o gerente do CR no momento da comunicação. Trocas de grupo não transferem avisos pendentes. Uma sala aberta pode pausar o envio. Antes de repetir um aviso em Revisar, confira o canal para evitar duplicação. Confirmação de envio não garante leitura. Mantenha contato direto de contingência com o SSMA.
 
 A equipe classifica os casos e seleciona as medidas. O sistema não emite CAT nem envia documentos ao SharePoint. Dados e anexos ficam no PostgreSQL da aplicação. Defina com os responsáveis as regras de retenção e acesso.
+
+## Relatórios de ocorrência
+
+Atualize o Compose outlook-login (incluindo o processo do Outlook), o Backend e o Frontend. O socket privado tem uma operação específica /enviar-ssma. Versões antigas do serviço não entendem essa operação. Não há alteração de banco. O Backend usa o Chromium da imagem para gerar PDFs em memória.
+
+O comunicado ao gerente do CR leva um PDF com todos os campos iniciais, inclusive informações pessoais e de saúde. Mantenha a lista de destinatários atualizada. A foto e os documentos ficam no painel. O envio depende da validação da caixa, destinatário, corpo e anexo no editor. Há uma só tentativa automática por aviso. A consulta de status não envia mensagens.
+
+A coluna Relatório e a tela do caso permitem baixar o PDF interno com o registro inicial, a última tratativa salva e o histórico. O acesso exige a permissão de consulta ao SSMA. A versão para o gerente não contém as anotações da tratativa.
