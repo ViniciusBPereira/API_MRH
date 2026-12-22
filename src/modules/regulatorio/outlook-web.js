@@ -329,7 +329,8 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   let contaConfirmada=false;
   try{await verificarConta(page,remetente);contaConfirmada=true;}catch{validarPagina(page);}
   const url=new URL('/mail/0/deeplink/compose',new URL(page.url()).origin);
-  url.search=new URLSearchParams({to:destino,subject:assunto});
+  // O editor pode exibir "+" literalmente em vez de decodificá-lo como espaço.
+  url.search='?to='+encodeURIComponent(destino)+'&subject='+encodeURIComponent(assunto);
   await abrirOutlook(page,url.href);
   validarPagina(page);
   const editor=await page.waitForSelector(corpoCampo,{visible:true,timeout:tempo}).catch(()=>null);
@@ -343,33 +344,54 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   await page.keyboard.type(texto);
   await page.keyboard.press('Enter');
 
-  const botao=await page.evaluateHandle(({assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto})=>{
+  const conferir=({assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto})=>{
     const assuntoEl=[...document.querySelectorAll(assuntoCampo)].find(el=>el.value===assunto&&el.getClientRects().length);
     const corpoEl=[...document.querySelectorAll(corpoCampo)].find(el=>el.getClientRects().length);
     const normalizar=txt=>String(txt||'').replace(/\s+/g,' ').trim().toLowerCase();
-    if(!assuntoEl||!corpoEl||normalizar(corpoEl.innerText)!==normalizar(texto))return null;
+    if(!assuntoEl)return 'assunto';
+    if(!corpoEl||normalizar(corpoEl.innerText)!==normalizar(texto))return 'corpo';
     let formulario=assuntoEl.parentElement;
     while(formulario&&!formulario.contains(corpoEl))formulario=formulario.parentElement;
     const para=formulario?.querySelector(paraCampo);
     const linha=para?.parentElement;
     const expEmail=/[^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+/gi;
+    // Alguns rótulos repetem o mesmo endereço com o status de presença colado.
+    // Remova só a duplicação exata, mantendo qualquer outro endereço para rejeição.
+    const extrair=valor=>normalizar(valor)
+      .replace(/(?:^|\s)(?:offline|online|ausente|disponível|ocupado)([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)\s*<\1>/gu,' <$1>')
+      .match(expEmail)||[];
     const enderecos=new Set([linha?.innerText,...Array.from(linha?.querySelectorAll('[aria-label],[title]')||[],el=>
       [el.getAttribute('aria-label'),el.getAttribute('title')].join(' '))]
-      .flatMap(valor=>valor?.match(expEmail)||[]).map(normalizar));
-    if(enderecos.size!==1||!enderecos.has(normalizar(destino)))return null;
+      .flatMap(extrair));
+    if(enderecos.size!==1||!enderecos.has(normalizar(destino)))return 'destinatário';
     const copias=[...formulario.querySelectorAll('[contenteditable="true"]:is([aria-label="Cc" i],[aria-label="Bcc" i],[aria-label="Cco" i])')];
-    if(copias.some(el=>el.parentElement?.innerText?.trim()||el.parentElement?.querySelector('span._Entity')))return null;
+    if(copias.some(el=>el.parentElement?.innerText?.trim()||el.parentElement?.querySelector('span._Entity')))return 'cópias';
     // A barra de envio pode ser irmã do formulário dentro da janela de composição.
     for(let area=formulario;area&&area!==document.body;area=area.parentElement){
       const envios=[...area.querySelectorAll('button,[role="button"]')].filter(el=>
         /^(enviar|send)(?:(?:\s+|\s*\()(?:ctrl|alt)[^)]*\)?)?$/i.test((el.getAttribute('aria-label')||el.innerText||'').trim())&&
         !el.disabled&&el.getAttribute('aria-disabled')!=='true'&&el.getClientRects().length);
-      if(envios.length)return envios.length===1?envios[0]:null;
+      if(envios.length)return envios.length===1?envios[0]:'botão Enviar';
     }
-    return null;
-  },{assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto});
-  const envio=botao.asElement();
-  if(!envio)throw new Error('O Outlook não permitiu confirmar destinatário, conteúdo e botão Enviar. Confira a sessão no servidor.');
+    return 'botão Enviar';
+  };
+  const campos={assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto};
+  // A resolução do contato e a habilitação do botão são assíncronas. Só o exame é repetido.
+  let botao,envio;
+  for(let tentativa=0;tentativa<=16;tentativa++){
+    validarPagina(page);
+    botao=await page.evaluateHandle(conferir,campos);
+    envio=botao.asElement();
+    if(envio)break;
+    const campo=await botao.jsonValue();
+    await botao.dispose();
+    if(tentativa===16){
+      const erro=new Error('O Outlook não permitiu confirmar '+campo+'. Envio interrompido antes do clique.');
+      erro.code='COMPOSICAO_INVALIDA';
+      throw erro;
+    }
+    await new Promise(resolve=>setTimeout(resolve,250));
+  }
   validarPagina(page);
   try{
     await envio.click();

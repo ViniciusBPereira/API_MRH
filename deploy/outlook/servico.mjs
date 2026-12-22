@@ -133,6 +133,14 @@ const server=http.createServer(async(req,res)=>{
   }catch(e){
     console.error('[sessao]',e.code||e.name);
     if(whatsapp)return responder({estado:req.url==='/enviar'?'Sem confirmação':'erro'});
+    if(e.code==='COMPOSICAO_INVALIDA')return responder({estado:'bloqueado',mensagem:e.message});
+    if(req.url==='/enviar'&&e.name==='Error'&&!e.code){
+      return responder({estado:'bloqueado',mensagem:e.message.startsWith('O editor do Outlook')?
+        'O editor do Outlook não abriu. Verifique os avisos na caixa de entrada.':
+        e.message.startsWith('Não foi possível confirmar a caixa')?
+          'Confira a conta remetente em Novo e-mail → Opções → Mostrar De.':
+          'Falha ao preparar a mensagem no Outlook. Confira os rascunhos antes de repetir.'});
+    }
     responder({estado:'erro',mensagem:e.code==='LOGIN_MICROSOFT'?'A Microsoft solicitou login ou MFA. Abra o login no servidor.':
       e.name==='TimeoutError'?'O Outlook demorou para responder. Verifique a sessão.':
       'Não foi possível confirmar o Outlook ou o remetente. Verifique a conta no navegador do servidor.'});

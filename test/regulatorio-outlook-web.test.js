@@ -84,7 +84,7 @@ test('Chromium local confirma a composição antes de clicar uma única vez em e
         <input aria-label="Assunto" value="A1">
         <div contenteditable="true" aria-label="Corpo da mensagem">Assinatura do teste</div>
         <span id="retorno" role="alert"></span></div>
-        <script>window.confirma=C1</script>`.replace('D1',para).replace('A1',mensagem.assunto).replace('C1',String(confirmar)).replace('R1',caixa):
+        <script>window.confirma=C1</script>`.replace('D1',para).replace('A1',decodeURIComponent(url.search.split('&subject=')[1])).replace('C1',String(confirmar)).replace('R1',caixa):
         usarCampoDe?'<main>Caixa de entrada moderna</main>':
         `<button id="O365_MainLink_Me" onclick="document.getElementById('mectrl_currentAccount_secondary').hidden=false">Conta</button>
         <span hidden id="mectrl_currentAccount_secondary">C1</span>`.replace('C1',caixa);
@@ -92,6 +92,11 @@ test('Chromium local confirma a composição antes de clicar uma única vez em e
     });
     assert.equal(await enviarNoNavegador(page,mensagem),'Outlook confirmou o envio.');
     assert.equal(await page.title(),'Clicou');
+    para='offline'+remetente+' &lt;'+remetente+'&gt;';
+    assert.equal(await enviarNoNavegador(page,{...mensagem,destino:remetente,assunto:'Teste MRH'}),'Outlook confirmou o envio.');
+    para='outro@example.test &lt;'+remetente+'&gt;';
+    await assert.rejects(enviarNoNavegador(page,{...mensagem,destino:remetente}),/confirmar destinatário/);
+    assert.notEqual(await page.title(),'Clicou');
     para='outro@example.test';
     await assert.rejects(enviarNoNavegador(page,mensagem),/confirmar destinatário/);
     assert.notEqual(await page.title(),'Clicou');
