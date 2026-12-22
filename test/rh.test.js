@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setupDatabase} from './database.js';
-import {normalizar} from '../src/modules/rh/portal.js';
+import pool from '../src/config/db.js';
+import {importar,normalizar} from '../src/modules/rh/portal.js';
 import {formulario,validar,permanencia} from '../src/modules/rh/entrevista.js';
 const exemplo={DS_ID:9001,RA_FILIAL:'02',RA_MAT:'000123',RA_NOME:'Exemplo da Silva',RA_CPF:'00000000000',RA_SALARIO:12345,
   DS_CR:'01234 ',CTT_DESC01:'Unidade exemplo',CTT_XNDIRE:'Diretoria A',CTT_XNGERE:'Gerência A',RA_ADMISSA:'20240101',
@@ -48,14 +49,13 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   const todas=['view','sincronizar','operar','respostas'];
   await permitir(todas);
   await api(400,'/rh/sincronizar',{de:'2024-02-30',ate:'2024-03-01'});
-  const enviar=async(registros,status=200)=>{
-    const body=new FormData();body.set('arquivo',new Blob([JSON.stringify(registros)]),'mrh.json');body.set('origem','Portal');
-    return api(status,'/rh/importar',body);
-  };
+  await api(404,'/rh/importar',{});
+  const {rows:[usuario]}=await db.query('SELECT id FROM platform_users WHERE email=$1',[cred.email]);
+  const enviar=registros=>importar(pool,registros,usuario.id,'Servidor');
   const lote=[exemplo,{...exemplo,DS_ID:9002,DS_ULTIMO_DIA_TRABALHO_EFETIVO:'20990101'},
     {...exemplo,DS_ID:9003,DS_ID_PROCESSO_RESCISAO:13}];
   assert.equal((await enviar(lote)).bloqueadas,1);
-  await enviar([{...exemplo,RA_MAT:'nova'}],400);
+  await assert.rejects(enviar([{...exemplo,RA_MAT:'nova'}]),/mudou/);
   assert.equal((await api(200,'/rh?busca=Exemplo&cr=01234&de=2024-01-01&ate=2024-12-31')).total,1);
   await api(409,'/rh/9002/convite',{});
   await api(409,'/rh/9003/convite',{});
@@ -85,7 +85,7 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   assert.deepEqual((await api(200,'/rh')).indicadores,[]);
   await api(403,'/rh/9001/respostas');
   await api(403,url,{});
-  await enviar(lote,403);
+  await api(403,'/rh/sincronizar',{});
 });
 test('RH • servidor consulta por período, isola credenciais e fecha a sessão',async t=>{
   const {sincronizarPortal}=await import('../src/modules/rh/servidor.js');
@@ -96,9 +96,9 @@ test('RH • servidor consulta por período, isola credenciais e fecha a sessão
   let fechou=false;
   const pagina={goto:async()=>{},waitForSelector:async()=>{},url:()=> 'https://portal.gpssa.com.br/GPS/Login.aspx',
     type:async()=>{},click:async()=>{},waitForFunction:async()=>{},
-    evaluate:async(fn,args)=>{
-      assert.deepEqual(args,{de:'20260101',ate:'20260131'});
-      return {data:[exemplo]};
+    frames:()=>[],on(){},off(){},waitForNetworkIdle:async()=>{},evaluate:async(fn,args)=>{
+      assert.deepEqual([args.de,args.ate,args.page],['20260101','20260131',1]);
+      return {data:[exemplo],total:1};
     }};
   const resultado=await sincronizarPortal(periodo,async opts=>{
     assert.equal(opts.env.RH_PORTAL_SENHA,undefined);
@@ -107,4 +107,29 @@ test('RH • servidor consulta por período, isola credenciais e fecha a sessão
   assert.deepEqual(resultado,[exemplo]);
   assert.ok(fechou);
   await assert.rejects(sincronizarPortal(periodo),/Aguarde/);
+});
+
+test('RH • paginação e falhas do Portal sem expor o conteúdo da resposta',async t=>{
+  const {consultar}=await import('../src/modules/rh/servidor.js');
+  const periodo={de:'20260101',ate:'20260131'};
+  const orig=globalThis.location;
+  globalThis.location={origin:'https://portal.gpssa.com.br'};
+  t.after(()=>{if(orig)globalThis.location=orig;else delete globalThis.location;});
+  let paginas=[];
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url.searchParams.get('DataDe'),periodo.de);
+    const item=paginas[Number(url.searchParams.get('page'))-1];
+    return item instanceof Response?item:Response.json(item);
+  });
+  const executar=()=>consultar({evaluate:async(fn,args)=>fn(args)},periodo);
+  const um={data:[exemplo],total:2};
+  paginas=[um,{d:JSON.stringify({data:[{...exemplo,DS_ID:9002}],total:2})}];
+  const dados=await executar();
+  assert.equal(dados.length,2);
+  assert.doesNotMatch(JSON.stringify(dados),/CPF|SALARIO/);
+  for(const [ultima,regex] of [[um,/repetiu/],[{data:[]},/informou 2/],[new Response('privado',{status:403}),/HTTP 403/],
+    [new Response('<html>privado<\/html>'),/HTML/],[new Response('privado'),/JSON/],[{success:false},/recusou/]]){
+    paginas=[um,ultima];
+    await assert.rejects(executar(),e=>e.statusRh===502&&/página 2/.test(e.message)&&regex.test(e.message)&&!e.message.includes('privado'));
+  }
 });

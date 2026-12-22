@@ -1,4 +1,3 @@
-import multer from 'multer';
 import {Router} from 'express';
 import {randomBytes} from 'node:crypto';
 import QRCode from 'qrcode';
@@ -43,15 +42,6 @@ rh.post('/sincronizar',sincronizar,async(req,res)=>{
   const lista=await sincronizarPortal(req.body);
   if(!lista.length)erro('Nenhuma rescisão encontrada no período.');
   res.json(await importar(pool,lista,req.user.id,'Servidor'));
-});
-const receber=multer({storage:multer.memoryStorage(),limits:{fileSize:24*1024*1024,files:1,fields:1}}).single('arquivo');
-rh.post('/importar',sincronizar,(req,res,next)=>receber(req,res,e=>{
-  if(e)res.status(400).json({mensagem:'Arquivo inválido ou muito grande. Reduza o período.'});else next();
-}),async(req,res)=>{
-  let lista;
-  try{lista=JSON.parse(req.file.buffer.toString('utf8'));}catch{erro('Arquivo de rescisões inválido.');}
-  if(!lista?.length)erro('Não há rescisões no arquivo.');
-  res.json(await importar(pool,lista,req.user.id,req.body.origem==='Portal'?'Portal':'Arquivo'));
 });
 
 function distribuicao(lista,campo){
