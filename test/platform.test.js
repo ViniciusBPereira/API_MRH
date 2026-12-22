@@ -37,6 +37,17 @@ test('central login starts a revocable session and returns no hash',async()=>{
   const result=await request('/auth/login',{method:'POST',body:credentials});assert.equal(result.status,200);assert.ok(result.data.token);assert.equal(result.data.usuario.senha_hash,undefined);adminToken=result.data.token;
   const me=await request('/auth/me',{token:adminToken});assert.equal(me.data.usuario.role,'admin');assert.deepEqual(me.data.applications.map(app=>app.id).sort(),['automacoes','eventos','radar360','regulatorio','rondas','seguranca']);
 });
+test('login persistente dura 30 dias, respeita logout e mantém a opção curta',async()=>{
+  for(const [lembrar,horas] of [[true,720],[false,8]]){
+    const {data:{token}}=await request('/auth/login',{method:'POST',body:{...credentials,lembrar}});
+    const {jti,iat,exp}=JSON.parse(Buffer.from(token.split('.')[1],'base64url'));
+    assert.equal(exp-iat,horas*3600);
+    const {rows:[sessao]}=await db.query('SELECT expires_at FROM platform_sessions WHERE id=$1',[jti]);
+    assert.ok(Math.abs(+new Date(sessao.expires_at)-exp*1000)<5000);
+    assert.equal((await request('/auth/logout',{method:'POST',token})).status,204);
+    assert.equal((await request('/auth/me',{token})).status,401);
+  }
+});
 test('unauthenticated requests cannot read, mutate, export or open legacy uploads',async()=>{
   for(const path of ['/rondas','/contracts','/admin/users','/eventos/export/csv'])assert.equal((await request(path)).status,401,path);
   assert.equal((await request('/eventos/presencas',{method:'POST',body:{acao:'listar'}})).status,401);
@@ -48,7 +59,7 @@ test('teste real de mensagens exige administrador e inicialização local explí
   assert.equal((await request(path,post)).status,401);
   assert.equal((await request(path,{...post,token:adminToken})).status,404);
 });
-test('a configuração do Outlook fica restrita ao administrador designado',async()=>{
+test('qualquer administrador pode configurar o Outlook independentemente do e-mail',async()=>{
   const path='/regulatorio/outlook-web';
   const post={method:'POST',body:{}};
   const anterior=process.env.NC_OUTLOOK_OPERATOR_EMAIL;
@@ -57,10 +68,7 @@ test('a configuração do Outlook fica restrita ao administrador designado',asyn
     process.env.NC_OUTLOOK_WEB='true';
     process.env.NC_OUTLOOK_OPERATOR_EMAIL='outro@example.test';
     assert.equal((await request(path+'/conectar',post)).status,401);
-    assert.equal((await request(path+'/conectar',{...post,token:adminToken})).status,403);
-    assert.equal((await request(path+'/verificar',{...post,token:adminToken})).status,403);
-    for(const rota of ['/parear','/finalizar'])assert.equal((await request(path+rota,{...post,token:adminToken})).status,403);
-    assert.equal((await request(path+'/admin',{token:adminToken})).status,403);
+    assert.equal((await request(path+'/admin',{token:adminToken})).status,200);
     assert.deepEqual((await request(path,{token:adminToken})).data,{ativo:true});
     process.env.NC_OUTLOOK_OPERATOR_EMAIL=credentials.email;
     assert.equal((await request(path+'/admin',{token:adminToken})).data.estado,'desconectado');
@@ -123,6 +131,11 @@ test('new users have no applications and cannot administer accounts',async()=>{
   readerToken=(await request('/auth/login',{method:'POST',body:{...credentials,email:'reader@example.test'}})).data.token;
   assert.equal((await request('/admin/users',{token:readerToken})).status,403);
   assert.equal((await request('/contracts',{token:readerToken})).status,403);
+  assert.equal((await request('/admin/users/'+userId,{method:'PATCH',token:readerToken,body:{ativo:true}})).status,403);
+  assert.equal((await request('/regulatorio/outlook-web/admin',{token:readerToken})).status,403);
+  for(const rota of ['conectar','verificar','parear','finalizar','diagnosticar','testar']){
+    assert.equal((await request('/regulatorio/outlook-web/'+rota,{method:'POST',token:readerToken,body:{}})).status,403);
+  }
   assert.equal((await request('/rondas',{token:readerToken})).status,403);
 });
 test('admin grants are applied immediately and recorded in audit',async()=>{

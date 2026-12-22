@@ -27,7 +27,7 @@ router.post('/auth/register', throttle, async (req,res) => {
     return fail(res,400,'Informe nome, e-mail válido e senha de 12 a 72 bytes.');
   const hash = await bcrypt.hash(senha,12);
   await pool.query(`INSERT INTO platform_users(id,nome,email,senha_hash) VALUES($1,$2,$3,$4) ON CONFLICT(email) DO NOTHING`,[randomUUID(),nome.trim(),email,hash]);
-  res.status(202).json({ mensagem:'Solicitação recebida. Se o e-mail ainda não estava cadastrado, aguarde a liberação do administrador.' });
+  res.status(202).json({ mensagem:'Solicitação recebida. Se o e-mail ainda não estava cadastrado, aguarde a aprovação. Somente um administrador pode liberar sua conta e suas permissões.' });
 });
 router.post('/auth/login', throttle, async (req,res) => {
   const email=emailOf(req.body.email), senha=req.body.senha;
@@ -37,10 +37,10 @@ router.post('/auth/login', throttle, async (req,res) => {
   const dummy='$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW';
   const valid=await bcrypt.compare(senha,user?.senha_hash || dummy);
   if(!valid || !user?.ativo) return fail(res,401,'E-mail, senha ou acesso inválidos.');
-  const sid=randomUUID();
-  await pool.query(`INSERT INTO platform_sessions(id,user_id,expires_at) VALUES($1,$2,now()+interval '8 hours')`,[sid,user.id]);
+  const sid=randomUUID(), duracao=req.body.lembrar===true?30*24*3600:8*3600;
+  await pool.query(`INSERT INTO platform_sessions(id,user_id,expires_at) VALUES($1,$2,now()+$3::int*interval '1 second')`,[sid,user.id,duracao]);
   await pool.query('UPDATE platform_users SET ultimo_login=now() WHERE id=$1',[user.id]);
-  const token=jwt.sign({},process.env.JWT_SECRET,{algorithm:'HS256',subject:user.id,jwtid:sid,issuer:'qualidade-platform',audience:'qualidade-web',expiresIn:'8h'});
+  const token=jwt.sign({},process.env.JWT_SECRET,{algorithm:'HS256',subject:user.id,jwtid:sid,issuer:'qualidade-platform',audience:'qualidade-web',expiresIn:duracao});
   res.json({ token, usuario:safeUser(user) });
 });
 router.use(authenticate);

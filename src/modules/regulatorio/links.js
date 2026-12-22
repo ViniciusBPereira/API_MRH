@@ -24,15 +24,6 @@ export function baseDoLink(){
   return null;
 }
 
-function operadorOutlook(req,res,next){
-  const operador=process.env.NC_OUTLOOK_OPERATOR_EMAIL||
-    (process.env.NODE_ENV==='development'&&process.env.SERVE_FRONTEND==='true'?'admin@local.test':process.env.NC_OUTLOOK_ACCOUNT);
-  if(!operador?.trim()||operador.trim().toLowerCase()!==req.user.email?.trim().toLowerCase()){
-    return res.status(403).json({mensagem:'A configuração do Outlook está reservada ao responsável pelo envio.'});
-  }
-  next();
-}
-
 function resultadoOutlook(resultado){
   if(!resultado||resultado==='Outlook confirmou o envio.')return resultado;
   if(resultado.startsWith('Envio sem confirmação')){
@@ -44,7 +35,7 @@ function resultadoOutlook(resultado){
 
 export function registrarLinksAuditoria(router){
   router.get('/outlook-web',permit('regulatorio','cobrar'),(_req,res)=>res.json({ativo:outlookAtivo(),...(compartilhada()?{central:true}:{})}));
-  const privado=[adminOnly,operadorOutlook,(_req,res,next)=>{res.set('Cache-Control','no-store');next();}];
+  const privado=[adminOnly,(_req,res,next)=>{res.set('Cache-Control','no-store');next();}];
   function teste(email){
     let depois=0;
     return async(req,res)=>{

@@ -37,7 +37,7 @@ NC_EMAIL_AUTO=false
 NC_WHATSAPP_AUTO=false
 ```
 
-Mantenha NC_OUTLOOK_ACCOUNT, NC_OUTLOOK_OPERATOR_EMAIL e NC_WHATSAPP_WEB_NUMBER com os valores atuais. Use o número com DDI e DDD, só dígitos. Preserve os volumes atuais, inclusive o antigo do IGESP. Salve e faça Redeploy no Backend. O Frontend continua com VITE_API_BASE=https://api-info.xyz/api e precisa do build atualizado. Nunca coloque segredos no frontend. Em mudanças de versão, aguarde o fim dos deploys antes de usar as salas.
+Qualquer administrador ativo pode configurar o Outlook, independentemente do e-mail pessoal. NC_OUTLOOK_OPERATOR_EMAIL deixou de ser necessário. Mantenha NC_OUTLOOK_ACCOUNT e NC_WHATSAPP_WEB_NUMBER com os valores atuais. Use o número com DDI e DDD, só dígitos. Preserve os volumes atuais, inclusive o antigo do IGESP. Salve e faça Redeploy no Backend. O Frontend continua com VITE_API_BASE=https://api-info.xyz/api e precisa do build atualizado. Nunca coloque segredos no frontend. Em mudanças de versão, aguarde o fim dos deploys antes de usar as salas.
 
 ## 4. Verificação em Administração
 
