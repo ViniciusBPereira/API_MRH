@@ -1,0 +1,73 @@
+// Executada dentro da aba pelo Puppeteer. Nunca confirma destinatários pela URL ou pelo corpo.
+export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,texto,trechos}){
+  const normalizar=v=>String(v||'').replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+  const visivel=el=>el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';
+  const assuntos=[...document.querySelectorAll(assuntoCampo)].filter(el=>el.value===assunto&&visivel(el));
+  if(assuntos.length!==1)return 'assunto';
+  const assuntoEl=assuntos[0];
+  const corpos=[...document.querySelectorAll(corpoCampo)].filter(visivel);
+  if(corpos.length!==1)return 'corpo';
+  const corpo=corpos[0],conteudo=normalizar(corpo.innerText);
+  if(trechos?!trechos.every(t=>conteudo.includes(normalizar(t))):conteudo!==normalizar(texto))return 'corpo';
+
+  const rotulo=el=>normalizar(el.getAttribute('aria-label')||[...(el.getAttribute('aria-labelledby')||'').split(/\s+/)]
+    .map(id=>document.getElementById(id)?.innerText).join(' ').trim()||el.placeholder||el.title);
+  const campos=raiz=>[...raiz.querySelectorAll('[contenteditable="true"],input,[role="combobox"],[role="textbox"]')]
+    .filter(el=>!corpo.contains(el)&&el!==assuntoEl&&visivel(el)&&/^(para|to|cc|bcc|cco)(?:$|[\s:,])/.test(rotulo(el)));
+  let formulario=assuntoEl.parentElement;
+  while(formulario&&formulario!==document.body&&(!formulario.contains(corpo)||!campos(formulario).length)){
+    formulario=formulario.parentElement;
+  }
+  if(!formulario||formulario===document.body)return 'destinatário (campo Para não localizado)';
+  const entradas=campos(formulario).filter(el=>!campos(el).length);
+  const para=entradas.filter(el=>/^(para|to)(?:$|[\s:,])/.test(rotulo(el)));
+  if(para.length!==1)return 'destinatário (campo Para ausente ou ambíguo)';
+  const contato='._Entity,[data-email],[data-email-address],[data-smtp-address],[data-smtpaddress],[data-address],[data-upn],[role="listitem"],[role="option"],[data-testid*="persona" i],a[href^="mailto:" i]';
+  const enderecos=linha=>{
+    const valores=[linha.innerText];
+    for(const el of [linha,...linha.querySelectorAll('[aria-label],[title],[aria-describedby],'+contato)]){
+      for(const attr of ['aria-label','title','data-email','data-email-address','data-smtp-address','data-smtpaddress','data-address','data-upn']){
+        valores.push(el.getAttribute(attr));
+      }
+      if(el.matches('a[href^="mailto:" i]'))valores.push(el.getAttribute('href').slice(7).split('?')[0]);
+      for(const id of (el.getAttribute('aria-describedby')||'').split(/\s+/)){
+        const alvo=document.getElementById(id);
+        if(alvo?.role==='tooltip')valores.push(alvo.textContent);
+      }
+    }
+    return new Set(valores.flatMap(v=>normalizar(v)
+      .replace(/(?:^|\s)(?:offline|online|ausente|disponível|ocupado)([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)\s*<\1>/gu,' <$1>')
+      .match(/[^\s<>():,;"@]+@[^\s<>():,;"@]+\.[^\s<>():,;"@]+/g)||[]));
+  };
+  function linhaDe(campo){
+    let linha=campo.parentElement;
+    // O chip pode ser irmão da caixa editável ou do seu contêiner.
+    for(let n=0;linha&&linha!==formulario&&n<6;n++,linha=linha.parentElement){
+      if(linha.contains(assuntoEl)||linha.contains(corpo)||entradas.some(el=>el!==campo&&linha.contains(el)))break;
+      if(linha.querySelector('[aria-label^="From:" i],[aria-label^="De:" i]'))break;
+      const chips=[...linha.querySelectorAll(contato)].filter(el=>!campo.contains(el)&&!el.contains(campo)&&visivel(el));
+      const unicos=chips.filter(el=>!chips.some(outro=>outro!==el&&outro.contains(el)));
+      const emails=enderecos(linha);
+      if(emails.size||unicos.length)return {emails,quantidade:unicos.length};
+    }
+    return {emails:new Set(),quantidade:0};
+  }
+  for(const campo of entradas){
+    const {emails,quantidade}=linhaDe(campo);
+    const pendente=normalizar(campo.value||campo.innerText);
+    if(campo!==para[0]){
+      if(pendente||quantidade||emails.size)return 'cópias';
+    }else{
+      if(quantidade>1||emails.size>1)return 'destinatário (mais de um contato)';
+      if(!emails.size)return 'destinatário (endereço não visível no campo Para)';
+      if(!emails.has(normalizar(destino))||pendente&&pendente!==normalizar(destino))return 'destinatário (endereço divergente ou pendente)';
+    }
+  }
+  for(let area=formulario;area&&area!==document.body;area=area.parentElement){
+    const envios=[...area.querySelectorAll('button,[role="button"]')].filter(el=>
+      /^(enviar|send)(?:(?:\s+|\s*\()(?:ctrl|alt)[^)]*\)?)?$/i.test((el.getAttribute('aria-label')||el.innerText||'').trim())&&
+      !el.disabled&&el.getAttribute('aria-disabled')!=='true'&&visivel(el)&&!corpo.contains(el));
+    if(envios.length)return envios.length===1?envios[0]:'botão Enviar';
+  }
+  return 'botão Enviar';
+}

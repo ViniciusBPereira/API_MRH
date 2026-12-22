@@ -1,3 +1,4 @@
+import {conferirComposicao} from '../regulatorio/composicao-outlook.js';
 import { access, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -10,7 +11,6 @@ const tempo = 15000;
 const tempoCaixa = 30000;
 const assuntoCampo = 'input:is([aria-label="Subject" i],[aria-label="Assunto" i],[placeholder="Add a subject" i],[placeholder="Adicionar um assunto" i])';
 const corpoCampo = '[contenteditable="true"]:is([aria-label^="Message body" i],[aria-label^="Corpo da mensagem" i])';
-const paraCampo = '[contenteditable="true"]:is([aria-label="To" i],[aria-label="Para" i])';
 export const ENVIADO = 'Outlook confirmou o envio.';
 
 export function configuracaoOutlook() {
@@ -110,33 +110,7 @@ export async function enviarNaPagina(page, conta, { destino, assunto, texto, htm
   }, { html, texto });
   await new Promise(resolve => setTimeout(resolve, 1500));
 
-  const botao = await page.evaluateHandle(({ assuntoCampo, corpoCampo, paraCampo, destino, assunto, trechos }) => {
-    const normalizar = t => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    const assuntoEl = [...document.querySelectorAll(assuntoCampo)].find(el => el.value === assunto && el.getClientRects().length);
-    const corpoEl = [...document.querySelectorAll(corpoCampo)].find(el => el.getClientRects().length);
-    if (!assuntoEl || !corpoEl || !trechos.every(t => normalizar(corpoEl.innerText).includes(normalizar(t)))) return null;
-    let formulario = assuntoEl.parentElement;
-    while (formulario && !formulario.contains(corpoEl)) formulario = formulario.parentElement;
-    const linha = formulario?.querySelector(paraCampo)?.parentElement;
-    const expEmail = /[^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+/gi;
-    // O Outlook cola o status de presença ao nome ("offlinefulano@... <fulano@...>"): vale o endereço entre < >.
-    const enderecosDe = v => {
-      const entre = [...String(v || '').matchAll(/<([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)>/g)].map(m => m[1]);
-      return entre.length ? entre : (String(v || '').match(expEmail) || []);
-    };
-    const enderecos = new Set([linha?.innerText, ...Array.from(linha?.querySelectorAll('[aria-label],[title]') || [],
-      el => [el.getAttribute('aria-label'), el.getAttribute('title')].join(' '))].flatMap(enderecosDe).map(normalizar));
-    if (enderecos.size !== 1 || !enderecos.has(normalizar(destino))) return null;
-    const copias = [...formulario.querySelectorAll('[contenteditable="true"]:is([aria-label="Cc" i],[aria-label="Bcc" i],[aria-label="Cco" i])')];
-    if (copias.some(el => el.parentElement?.innerText?.trim() || el.parentElement?.querySelector('span._Entity'))) return null;
-    for (let area = formulario; area && area !== document.body; area = area.parentElement) {
-      const envios = [...area.querySelectorAll('button,[role="button"]')].filter(el =>
-        /^(enviar|send)(?:(?:\s+|\s*\()(?:ctrl|alt)[^)]*\)?)?$/i.test((el.getAttribute('aria-label') || el.innerText || '').trim())
-        && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && el.getClientRects().length);
-      if (envios.length) return envios.length === 1 ? envios[0] : null;
-    }
-    return null;
-  }, { assuntoCampo, corpoCampo, paraCampo, destino, assunto, trechos });
+  const botao = await page.evaluateHandle(conferirComposicao, { assuntoCampo, corpoCampo, destino, assunto, trechos });
   const envio = botao.asElement();
   if (!envio) throw new Error('O Outlook não permitiu confirmar destinatário, conteúdo e botão Enviar.');
   validarPagina(page);

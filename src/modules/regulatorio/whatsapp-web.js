@@ -60,6 +60,7 @@ export function iniciarWhatsAppWeb(){
       webVersionCache:{type:'none'},
       puppeteer:{
         executablePath:process.env.NC_WHATSAPP_WEB_CHROMIUM||'/usr/bin/chromium',
+        ...(process.env.MRH_CANAL==='whatsapp'?{handleSIGINT:false,handleSIGTERM:false}:{}),
         headless:process.env.MRH_CANAL!=='whatsapp',defaultViewport:null,pipe:true,args:['--no-sandbox','--disable-dev-shm-usage']
       }
     });

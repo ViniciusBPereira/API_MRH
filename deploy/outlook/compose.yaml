@@ -19,6 +19,7 @@ services:
       NEKO_MEMBER_PROVIDER: multiuser
       NEKO_PLUGINS_ENABLED: "false"
   whatsapp-login:
+    hostname: mrh-whatsapp-login
     build:
       context: ../..
       dockerfile: deploy/outlook/Dockerfile

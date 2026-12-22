@@ -1,3 +1,4 @@
+import {conferirComposicao} from './composicao-outlook.js';
 import {compartilhada,filaSerial,outlookCentral} from './sessao-central.js';
 import {urlSala,emPareamento,consultarSala,iniciarSala,encerrarSala} from './sala-outlook.js';
 import {access,mkdir,lstat} from 'node:fs/promises';
@@ -11,7 +12,6 @@ const conta='[id^="mectrl_currentAccount"], [data-testid*="current-account" i]';
 const botaoConta='#O365_MainLink_Me, #mectrl_headerPicture, #mectrl_main_trigger, [data-testid*="account-manager" i], [aria-label*="Account manager" i], [title*="Account manager" i], [aria-label*="Gerenciador de contas" i], [title*="Gerenciador de contas" i], [aria-label="Minha conta" i], [aria-label="My account" i]';
 const assuntoCampo='input:is([aria-label="Subject" i],[aria-label="Assunto" i],[placeholder="Add a subject" i],[placeholder="Adicionar um assunto" i])';
 const corpoCampo='[contenteditable="true"]:is([aria-label^="Message body" i],[aria-label^="Corpo da mensagem" i])';
-const paraCampo='[contenteditable="true"]:is([aria-label="To" i],[aria-label="Para" i])';
 let ocupado=false;
 let conexao;
 
@@ -344,43 +344,12 @@ export async function enviarNoNavegador(page,{remetente,destino,assunto,texto}){
   await page.keyboard.type(texto);
   await page.keyboard.press('Enter');
 
-  const conferir=({assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto})=>{
-    const assuntoEl=[...document.querySelectorAll(assuntoCampo)].find(el=>el.value===assunto&&el.getClientRects().length);
-    const corpoEl=[...document.querySelectorAll(corpoCampo)].find(el=>el.getClientRects().length);
-    const normalizar=txt=>String(txt||'').replace(/\s+/g,' ').trim().toLowerCase();
-    if(!assuntoEl)return 'assunto';
-    if(!corpoEl||normalizar(corpoEl.innerText)!==normalizar(texto))return 'corpo';
-    let formulario=assuntoEl.parentElement;
-    while(formulario&&!formulario.contains(corpoEl))formulario=formulario.parentElement;
-    const para=formulario?.querySelector(paraCampo);
-    const linha=para?.parentElement;
-    const expEmail=/[^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+/gi;
-    // Alguns rótulos repetem o mesmo endereço com o status de presença colado.
-    // Remova só a duplicação exata, mantendo qualquer outro endereço para rejeição.
-    const extrair=valor=>normalizar(valor)
-      .replace(/(?:^|\s)(?:offline|online|ausente|disponível|ocupado)([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)\s*<\1>/gu,' <$1>')
-      .match(expEmail)||[];
-    const enderecos=new Set([linha?.innerText,...Array.from(linha?.querySelectorAll('[aria-label],[title]')||[],el=>
-      [el.getAttribute('aria-label'),el.getAttribute('title')].join(' '))]
-      .flatMap(extrair));
-    if(enderecos.size!==1||!enderecos.has(normalizar(destino)))return 'destinatário';
-    const copias=[...formulario.querySelectorAll('[contenteditable="true"]:is([aria-label="Cc" i],[aria-label="Bcc" i],[aria-label="Cco" i])')];
-    if(copias.some(el=>el.parentElement?.innerText?.trim()||el.parentElement?.querySelector('span._Entity')))return 'cópias';
-    // A barra de envio pode ser irmã do formulário dentro da janela de composição.
-    for(let area=formulario;area&&area!==document.body;area=area.parentElement){
-      const envios=[...area.querySelectorAll('button,[role="button"]')].filter(el=>
-        /^(enviar|send)(?:(?:\s+|\s*\()(?:ctrl|alt)[^)]*\)?)?$/i.test((el.getAttribute('aria-label')||el.innerText||'').trim())&&
-        !el.disabled&&el.getAttribute('aria-disabled')!=='true'&&el.getClientRects().length);
-      if(envios.length)return envios.length===1?envios[0]:'botão Enviar';
-    }
-    return 'botão Enviar';
-  };
-  const campos={assuntoCampo,corpoCampo,paraCampo,destino,assunto,texto};
+  const campos={assuntoCampo,corpoCampo,destino,assunto,texto};
   // A resolução do contato e a habilitação do botão são assíncronas. Só o exame é repetido.
   let botao,envio;
   for(let tentativa=0;tentativa<=16;tentativa++){
     validarPagina(page);
-    botao=await page.evaluateHandle(conferir,campos);
+    botao=await page.evaluateHandle(conferirComposicao,campos);
     envio=botao.asElement();
     if(envio)break;
     const campo=await botao.jsonValue();
