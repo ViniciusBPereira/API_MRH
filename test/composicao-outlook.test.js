@@ -18,6 +18,17 @@ test('Para em vários níveis, endereços ocultos, destinatário divergente e c�
       const h=await page.evaluateHandle(conferirComposicao,dados);
       try{return h.asElement()?'ok':await h.jsonValue();}finally{await h.dispose();}
     };
+    const montar=(prefixo,sep=' ')=>
+      '<span aria-label="'+prefixo+'eu@example.test'+sep+'&lt;eu@example.test&gt;"><b>eu@example.test</b></span>';
+    assert.equal(await verificar(montar('Away')),'ok');
+    const amostra=await page.evaluate(conferirComposicao,{...dados,diagnostico:true});
+    assert.equal(amostra.distintos,1);
+    assert.equal(amostra.rotulos[0].decorativo,true);
+    assert.doesNotMatch(JSON.stringify(amostra),/@|example|Away/i);
+    assert.match(await verificar(montar('outra')),/endereços distintos/);
+    assert.match(await verificar(montar('Away',', ')),/endereços distintos/);
+    assert.match(await verificar(montar('Away')+'<span data-email="awayeu@example.test"></span>'),/endereços distintos/);
+    assert.match(await verificar('<span aria-label="OffLineeu@example.test &lt;eu@example.test&gt;">Contato</span>'),/endereços distintos/);
     const eu='<span role="listitem"><b data-email-address="eu@example.test">Usuário</b></span>';
     assert.equal(await verificar(eu),'ok');
     const avatar='<span data-testid="PersonaAvatar" title="eu@example.test">EU</span>';

@@ -45,14 +45,34 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
     const chave=JSON.stringify(fonte);
     if(!vistos.has(chave)){fontes.push(fonte);vistos.add(chave);}
   };
+  const presenca=/^(?:offline|online|ausente|disponível|disponivel|ocupado|invisível|indisponível|available|unavailable|busy|away|invisible|presença|presence)$/u;
+  const extrair=valor=>(normalizar(valor).match(/[^\s<>():,;"@]+@[^\s<>():,;"@]+\.[^\s<>():,;"@]+/g)||[])
+    .map(v=>v.replace(/\.$/,''));
+  const rotulos=[];
   const enderecos=(linha,itens)=>{
     const encontrados=new Set();
     function coletar(valor,el,origem){
-      const emails=normalizar(valor)
-        .replace(/(?:^|\s)(?:offline|online|ausente|disponível|ocupado)([^\s<>(),;]+@[^\s<>(),;]+\.[^\s<>(),;]+)\s*<\1>/gu,' <$1>')
-        .match(/[^\s<>():,;"@]+@[^\s<>():,;"@]+\.[^\s<>():,;"@]+/g)||[];
-      for(const bruto of emails){
-        const email=bruto.replace(/\.$/,'');
+      const emails=extrair(valor);
+      for(const email of emails){
+        // Só trate a presença como decoração quando o mesmo elemento
+        // identifica o destino por endereço explícito entre < > e, no aria-label, texto visível.
+        if((origem==='aria-label'||origem==='title')&&email!==esperado&&email.endsWith(esperado)){
+          const prefixo=email.slice(0,-esperado.length);
+          const status=presenca.test(prefixo)||['do not disturb','out of office','não incomodar','fora do escritório','em reunião'].some(v=>normalizar(valor).startsWith(v+esperado));
+          const duplicado=emails.length===2&&emails.includes(esperado);
+          const textoVisivel=Boolean(visivel(el))&&extrair(el.innerText).includes(esperado);
+          const rotulo=normalizar(valor);
+          const explicito=rotulo.includes('<'+esperado+'>');
+          const junto=rotulo.startsWith(email)||rotulo.includes(' '+email);
+          const separador=rotulo.slice(rotulo.indexOf(email)+email.length,rotulo.indexOf('<'+esperado+'>'));
+          const decorativo=status&&duplicado&&(textoVisivel||origem==='title')&&explicito&&junto&&
+            rotulo.indexOf(email)<rotulo.indexOf('<'+esperado+'>')&&/^\s*$/.test(separador);
+          if((diagnostico||rastrear)&&itens&&rotulos.length<8)rotulos.push({
+            origem,status,duplicado,textoVisivel,explicito,decorativo,
+            separacao:/^\s*$/.test(separador)?'espaco':/^[,;]\s*$/.test(separador)?'lista':'outra'
+          });
+          if(decorativo)continue;
+        }
         encontrados.add(email);
         if((diagnostico||rastrear)&&itens)registrar(email,el,origem,linha,itens);
       }
@@ -93,7 +113,7 @@ export function conferirComposicao({assuntoCampo,corpoCampo,destino,assunto,text
   }
   const resumo=({emails,quantidade,ambiguo,nivel},campo)=>({
     distintos:emails.size,esperado:emails.has(esperado),contatos:quantidade,
-    ambiguo:Boolean(ambiguo),pendente:Boolean(normalizar(campo.value||campo.innerText)),nivel:nivel||0,fontes
+    ambiguo:Boolean(ambiguo),pendente:Boolean(normalizar(campo.value||campo.innerText)),nivel:nivel||0,fontes,rotulos,entradaExata:normalizar(campo.value||campo.innerText)===esperado
   });
   if(diagnostico)return resumo(linhaDe(para[0]),para[0]);
   for(const campo of entradas){
