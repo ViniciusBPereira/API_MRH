@@ -66,4 +66,47 @@ test('SSMA • fluxo público, autorização, comunicação única, alertas e ac
   await api(204,path,admin,dados,'PUT');
   await api(404,'ssma-publico/saude',null,saude);
   assert.equal((await api(200,'seguranca',admin)).casos[0].depoimento,true);
+
+  await api(400,'seguranca/config',admin,{...config,avisarGrupo:true},'PUT');
+  const comGrupo={...config,grupo:'123@g.us',avisarGrupo:true,chave};
+  await db.query("UPDATE ssma_config SET dados=$1 WHERE id=1",[JSON.stringify(comGrupo)]);
+  const novo=randomUUID();
+  form.set('pedido',novo);form.set('acesso','b'.repeat(64));
+  for(let i=0;i<2;i++)await api(201,'ssma-publico/comunicar',null,form);
+  const envios=[];
+  const enviar=async(d,a,t)=>{envios.push({d,a,t});return 'Enviado pelo WhatsApp Web';};
+  await entregar('grupo',comGrupo,enviar);
+  await entregar('grupo',comGrupo,enviar);
+  assert.equal(envios.length,1);
+  assert.equal(envios[0].d,comGrupo.grupo);
+  assert.ok(envios[0].t.endsWith(link));
+  assert.doesNotMatch(envios[0].t,/Pessoa|Empresa|Relato|seguranca\?|Afastado|11999999999/);
+  assert.equal((await api(200,'seguranca/'+novo,admin)).dados.grupoAviso,undefined);
+  form.set('pedido',randomUUID());form.set('acesso','c'.repeat(64));
+  await api(201,'ssma-publico/comunicar',null,form);
+  await entregar('grupo',{...comGrupo,grupo:'456@g.us'},enviar);
+  assert.equal(envios.length,1);
+});
+
+test('limpeza limitada ao piloto, sem afetar ocorrências diferentes ou contato novo',async t=>{
+  const {default:pool}=await import('../src/config/db.js');
+  const {limparPiloto,assinatura}=await import('../src/modules/seguranca/piloto.js');
+  const db=await setupDatabase();
+  t.after(()=>db.close());
+  const id=randomUUID(),lider=randomUUID();
+  const config={telefone:'5511000000000',email:'teste@example.test',ativo:true,grupo:'99@g.us',feriados:'2026-12-25'};
+  await db.query('UPDATE ssma_config SET dados=$1',[JSON.stringify(config)]);
+  await db.query("INSERT INTO ssma_lideres(id,nome,telefone) VALUES($1,'Teste','11000000000')",[lider]);
+  await db.query("INSERT INTO ssma_acidentes(id,lider_id,dados,ocorrido) VALUES($1,$2,$3,'2026-12-22 06:53:00-03')",[id,lider,JSON.stringify({colaborador:'Real',cliente:'TESTE',cr:'TESTE'})]);
+  await db.query("INSERT INTO ssma_alertas(acidente,canal,estado) VALUES($1,'email','Revisar')",[id]);
+  await db.query("INSERT INTO ssma_anexos(id,acidente,tipo,mime,arquivo) VALUES($1,$2,'Foto','image/jpeg',$3)",[randomUUID(),id,Buffer.from([1])]);
+  const chave=assinatura(config);
+  assert.match(await limparPiloto(pool,true,chave),/Sem alterações/);
+  await db.query("UPDATE ssma_acidentes SET dados=$1",[JSON.stringify({colaborador:'TESTE',cliente:'TESTE',cr:'TESTE'})]);
+  assert.match(await limparPiloto(pool,true,'outro'),/Sem alterações/);
+  assert.match(await limparPiloto(pool,false,chave),/Simulação OK/);
+  assert.match(await limparPiloto(pool,true,chave),/removidos/);
+  for(const tabela of ['ssma_lideres','ssma_acidentes','ssma_anexos','ssma_alertas'])assert.equal((await db.query('SELECT 1 FROM '+tabela)).rows.length,0);
+  assert.deepEqual((await db.query('SELECT dados FROM ssma_config')).rows[0].dados,{ativo:false,robo:false,avisarGrupo:false,grupo:config.grupo,feriados:config.feriados});
+  assert.match(await limparPiloto(pool,true,chave),/Sem alterações/);
 });

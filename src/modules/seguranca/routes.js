@@ -63,6 +63,9 @@ publico.post('/comunicar',convite,arquivo,async(req,res)=>{
   const ocorrido=momento(b.ocorrido),dados=relato({...b,lider:lider.nome,telefone:lider.telefone});
   if(!req.file)dados.semFoto=limpar(b.semFoto,300);
   const protocolo=await transacao(async db=>{
+    const {rows:[{dados:config}]}=await db.query('SELECT dados FROM ssma_config WHERE id=1 FOR SHARE');
+    if(!config.ativo||!config.chave||config.chave!==req.get('X-SSMA-Link'))validacao('O link mudou. Solicite o link atualizado ao SSMA.');
+    if(config.avisarGrupo&&config.grupo)dados.grupoAviso=config.grupo;
     const r=await db.query(`INSERT INTO ssma_acidentes(id,lider_id,dados,ocorrido,acesso) VALUES($1,$2,$3,$4,$5)
       ON CONFLICT(id) DO NOTHING RETURNING protocolo`,[b.pedido,b.liderId,JSON.stringify(dados),ocorrido,hash(b.acesso)]);
     if(!r.rowCount){
@@ -72,6 +75,7 @@ publico.post('/comunicar',convite,arquivo,async(req,res)=>{
     }
     if(req.file)await anexar(db,b.pedido,'Foto do local',req.file);
     await db.query("INSERT INTO ssma_alertas(acidente,canal) VALUES($1,'email'),($1,'whatsapp')",[b.pedido]);
+    if(dados.grupoAviso)await db.query("INSERT INTO ssma_alertas(acidente,canal) VALUES($1,'grupo')",[b.pedido]);
     return r.rows[0].protocolo;
   });
   res.status(201).json({protocolo});
@@ -87,18 +91,19 @@ ssma.get('/config',configurar,async(req,res)=>{
 ssma.get('/grupos',configurar,async(req,res)=>res.json(await gruposWhatsAppWeb(true)));
 ssma.put('/config',configurar,async(req,res)=>{
   const anterior=await dadosConfig(),b=req.body||{};
-  const c={ativo:b.ativo===true,robo:b.robo===true,grupo:limpar(b.grupo,90,false),
+  const c={ativo:b.ativo===true,robo:b.robo===true,avisarGrupo:b.avisarGrupo===true,grupo:limpar(b.grupo,90,false),
     nome:limpar(b.nome),email:limpar(b.email,254),telefone:limpar(b.telefone,20).replace(/\D/g,''),
     chave:anterior.chave&&!b.renovar?anterior.chave:chave(),feriados:limpar(b.feriados,3000,false)};
   if(!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(c.email)||!/^\d{10,15}$/.test(c.telefone))validacao('Confira o e-mail e o WhatsApp com DDI.');
   if(c.feriados&&c.feriados.split(/[,\s]+/).some(f=>!/^\d{4}-\d{2}-\d{2}$/.test(f)))validacao('Use datas no formato AAAA-MM-DD separadas por espaços.');
+  if(c.avisarGrupo&&(!c.ativo||!c.grupo))validacao('Ative o formulário e selecione o grupo que receberá os avisos.');
   if(c.robo&&!c.ativo)validacao('Ative o formulário antes de ligar o robô.');
   if(c.robo&&!c.grupo)validacao('Escolha um grupo ou desmarque a resposta automática para salvar sem grupo.');
   if(c.grupo&&c.grupo!==anterior.grupo&&!(await gruposWhatsAppWeb(true)).some(g=>g.id===c.grupo))validacao('Escolha um grupo válido do WhatsApp conectado.');
   if(c.ativo)link(c);
   await transacao(async db=>{
     await db.query('UPDATE ssma_config SET dados=$1,atualizado=now() WHERE id=1',[JSON.stringify(c)]);
-    await db.query("INSERT INTO platform_audit(actor_id,action,details) VALUES($1,'ssma.config',$2)",[req.user.id,JSON.stringify({ativo:c.ativo,robo:c.robo})]);
+    await db.query("INSERT INTO platform_audit(actor_id,action,details) VALUES($1,'ssma.config',$2)",[req.user.id,JSON.stringify({ativo:c.ativo,robo:c.robo,avisarGrupo:c.avisarGrupo})]);
   });
   res.json({link:c.ativo?link(c):''});
   void monitorar();
@@ -121,6 +126,7 @@ ssma.get('/:id',async(req,res)=>{
   const {rows:[caso]}=await pool.query(`SELECT id,protocolo,criado,ocorrido,dados,tratamento,etapa,historico,revisao,classificado,encerrado
     FROM ssma_acidentes WHERE id=$1`,[req.params.id]);
   if(!caso)return res.sendStatus(404);
+  delete caso.dados.grupoAviso;
   caso.anexos=(await pool.query('SELECT id,tipo,criado,mime FROM ssma_anexos WHERE acidente=$1 ORDER BY criado',[caso.id])).rows;
   caso.alertas=(await pool.query('SELECT canal,estado,detalhe,tentativas,atualizado FROM ssma_alertas WHERE acidente=$1',[caso.id])).rows;
   res.json(caso);

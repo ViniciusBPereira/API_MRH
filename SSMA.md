@@ -8,6 +8,8 @@
 4. Em Segurança do Trabalho → Configurar, informe nome, e-mail e WhatsApp com DDI e DDD do responsável geral. Cadastre os feriados locais. Ative o formulário e salve. O link é compartilhável e o cadastro por nome e telefone é autodeclarado. A renovação invalida o link de registro anterior.
 5. Crie no WhatsApp um grupo exclusivo de líderes e inclua o número conectado à plataforma. Selecione o grupo no painel e salve. Para a primeira publicação, use Publicar link no grupo. Habilite a resposta automática. Evite outros robôs que respondem a mensagens nesse grupo.
 
+Para comunicar novas ocorrências ao grupo, marque **Avisar o grupo a cada nova ocorrência** e salve. É independente do robô de respostas. O aviso inclui o link do formulário e omite os dados da ocorrência. Uma troca de grupo não transfere avisos anteriores ao novo grupo.
+
 ## Conferência
 
 Use dados fictícios e um destinatário e grupo de teste autorizados. Cada envio gera duas notificações privadas reais se a configuração estiver ativa. Confira o protocolo, o link privado para atualizar saúde e a chegada dos avisos nos dois canais. O link privado permite acrescentar atualizações até o encerramento. Não o encaminhe ao grupo.

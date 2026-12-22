@@ -240,7 +240,7 @@ export function manterLinkSSMA(grupo,texto,manual=false){
     const ultima=chat.lastMessage;
     if(!manual){
       if(!ultima)return {estado:'Sem histórico'};
-      if(ultima.fromMe&&ultima.body===texto)return {estado:'Link em destaque'};
+      if(ultima.fromMe&&ultima.body?.endsWith(texto))return {estado:'Link em destaque'};
       if(!ultima.timestamp||Date.now()-ultima.timestamp*1000<60000)return {estado:'Aguardando pausa'};
     }
     return enviarAgora(grupo,texto);

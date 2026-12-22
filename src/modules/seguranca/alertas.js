@@ -20,17 +20,20 @@ export async function grupo(c,manual=false){
   return manterLinkSSMA(c.grupo,texto,manual);
 }
 export async function entregar(canal,config,enviar,db=pool){
-  const destino=canal==='email'?config.email:config.telefone;
+  const coletivo=canal==='grupo';
+  const destino=coletivo?config.grupo:canal==='email'?config.email:config.telefone;
   if(!destino)return;
   const {rows:[job]}=await db.query(`UPDATE ssma_alertas SET estado='Em envio',tentativas=tentativas+1,atualizado=now()
     WHERE (acidente,canal)=(SELECT acidente,canal FROM ssma_alertas WHERE estado='Pendente' AND canal=$1
     ORDER BY atualizado,acidente LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING acidente`,[canal]);
   if(!job)return;
-  const {rows:[caso]}=await db.query("SELECT protocolo,dados->>'obito' AS obito FROM ssma_acidentes WHERE id=$1",[job.acidente]);
+  const {rows:[caso]}=await db.query("SELECT protocolo,dados->>'grupoAviso' AS grupo,dados->>'obito' AS obito FROM ssma_acidentes WHERE id=$1",[job.acidente]);
   const assunto=(caso.obito==='Sim'?'URGENTE • ':'')+'SSMA • Comunicação #'+caso.protocolo;
-  const texto='Nova comunicação interna de acidente #'+caso.protocolo+'. Acesse o painel restrito para verificar o caso.\n'+site()+'/seguranca?caso='+job.acidente;
+  const texto=coletivo?'Uma nova ocorrência foi registrada para análise do SSMA.\n\n'+chamada(config):'Nova comunicação interna de acidente #'+caso.protocolo+'. Acesse o painel restrito para verificar o caso.\n'+site()+'/seguranca?caso='+job.acidente;
   let detalhe;
-  try{detalhe=await enviar(destino,assunto,texto);}catch{detalhe='Falha de comunicação. Confira o canal antes de repetir.';}
+  if(coletivo&&(!config.avisarGrupo||caso.grupo!==destino||!/^\d+(?:-\d+)?@g\.us$/.test(destino))){
+    detalhe='Aviso suspenso. O grupo original mudou ou os avisos foram desativados.';
+  }else try{detalhe=await enviar(destino,coletivo?'':assunto,texto);}catch{detalhe='Falha de comunicação. Confira o canal antes de repetir.';}
   const ok=detalhe===(canal==='email'?'Outlook confirmou o envio.':'Enviado pelo WhatsApp Web');
   await db.query('UPDATE ssma_alertas SET estado=$3,detalhe=$4,atualizado=now() WHERE acidente=$1 AND canal=$2',
     [job.acidente,canal,ok?'Confirmado':'Revisar',String(detalhe||'Sem confirmação').slice(0,250)]);
@@ -52,6 +55,7 @@ export async function processar(){
     await pool.query("UPDATE ssma_alertas SET estado='Revisar',detalhe='Confira o canal antes de repetir.' WHERE estado='Em envio' AND atualizado<now()-interval '10 minutes'");
     await Promise.allSettled([
       webPronto()&&!(await salaWhatsApp.emPareamento())&&canalLivre('whatsapp',c,async(d,a,t)=>(await enviarWhatsAppWeb(d,t)).estado),
+      c.avisarGrupo&&webPronto()&&!(await salaWhatsApp.emPareamento())&&canalLivre('grupo',c,async(d,a,t)=>(await enviarWhatsAppWeb(d,t)).estado),
       outlookAtivo()&&!(await emPareamento())&&canalLivre('email',c,enviarEmailOutlook)
     ]).then(rs=>{if(rs.some(r=>r.status==='rejected'))console.error('[SSMA] Falha na fila de alertas');});
   }catch(e){if(e.code!=='42P01')console.error('[SSMA]',e.code||e.name);}
