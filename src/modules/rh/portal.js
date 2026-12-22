@@ -30,7 +30,7 @@ export function normalizar(lista){
   return [...vistos.values()];
 }
 
-export async function importar(pool,lista,usuario,origem){
+export async function importar(pool,lista,usuario,origem,diaAgenda=null){
   const base=normalizar(lista);
   const db=await pool.connect();
   try{
@@ -50,6 +50,10 @@ export async function importar(pool,lista,usuario,origem){
     const bloqueadas=base.filter(r=>r.bloqueada).length;
     const {rows:[resumo]}=await db.query(`INSERT INTO rh_importacoes(usuario,origem,recebidas,gravadas,bloqueadas)
       VALUES($1,$2,$3,$4,$5) RETURNING origem,criado,recebidas,gravadas,bloqueadas`,[usuario,origem,base.length,base.length-bloqueadas,bloqueadas]);
+    if(diaAgenda){
+      const fim=await db.query("UPDATE rh_agenda SET estado='concluida',fim=now() WHERE dia=$1 AND estado='executando'",[diaAgenda]);
+      if(!fim.rowCount)erro('Reserva da agenda de RH indisponível.',409);
+    }
     await db.query('COMMIT');
     return resumo;
   }catch(e){await db.query('ROLLBACK');throw e;}

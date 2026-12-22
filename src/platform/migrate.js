@@ -22,6 +22,7 @@ const migrations = [
   '020-seguranca',
   '021-ssma-gerentes',
   '022-rh',
+  '023-rh-diario',
 ];
 
 export async function migrate(pool,{somenteGerentes=false,somenteRH=false}={}) {
@@ -41,7 +42,7 @@ export async function migrate(pool,{somenteGerentes=false,somenteRH=false}={}) {
       const anterior=await client.query("SELECT 1 FROM platform_migrations WHERE name='020-seguranca'");
       if(!anterior.rowCount)throw Error('Execute npm run migrate para ativar o SSMA.');
     }
-    for (const name of somenteRH?['022-rh']:somenteGerentes?['021-ssma-gerentes']:migrations) {
+    for (const name of somenteRH?['022-rh','023-rh-diario']:somenteGerentes?['021-ssma-gerentes']:migrations) {
       const applied = await client.query('SELECT 1 FROM platform_migrations WHERE name=$1', [name]);
       if (applied.rowCount) continue;
 
