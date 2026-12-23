@@ -21,35 +21,51 @@ export async function abrirContato(page,pessoa,cpf){
   const avancos=new WeakMap();
   let nivel=0;
   const menu=await localizar(browser,async frame=>{
-    const anterior=avancos.get(frame)||0;
-    const atual=await frame.evaluate(anterior=>{
+    const anterior=avancos.get(frame);
+    const alvo=await frame.evaluateHandle(anterior=>{
       const normal=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
       const itens=[...document.querySelectorAll('.x-tree-node-text,.x-tree-node-anchor,.x-tree-node-el a span,.x-tree-cell-inner span,.x-tree-cell-inner,[role=treeitem]')]
         .filter(e=>e.getClientRects().length);
       const achar=nome=>itens.findLast(e=>normal(e.innerText||e.textContent).replace(/^\d+/,'').startsWith(nome));
-      const link=achar('buscarusuariopornome');
-      if(link){link.click();return 3;}
+      const link=achar('buscarusuariopornome')||achar('gpsvcbuscarusuariopornome');
+      if(link)return {passo:3,elemento:link};
       const documentos=achar('documentosecontratos');
       const pasta=documentos||achar('gestaodepessoas');
-      if(!pasta)return 0;
+      if(!pasta)return {passo:0};
       const passo=documentos?2:1;
-      if(anterior>=passo)return anterior;
       const linha=pasta.closest('.x-tree-node-el,tr,.x-grid-item,[role=treeitem]')||pasta.parentElement;
       const seta=linha.querySelector('.x-tree-expander,.x-tree-ec-icon,.x-tree-elbow-plus,.x-tree-elbow-end-plus');
-      const aberta='.x-grid-tree-node-expanded,.x-tree-node-expanded,[aria-expanded="true"]';
-      if(!linha.matches(aberta)&&!linha.querySelector('.x-tree-elbow-minus,.x-tree-elbow-end-minus')&&
-        !linha.closest('table.x-grid-tree-node-expanded,.x-grid-item.x-grid-tree-node-expanded')){
-        (seta||pasta).click();
+      const aberta=linha.matches('.x-grid-tree-node-expanded,.x-tree-node-expanded,[aria-expanded="true"]')||
+        linha.querySelector('.x-tree-elbow-minus,.x-tree-elbow-end-minus')||
+        linha.closest('table.x-grid-tree-node-expanded,.x-grid-item.x-grid-tree-node-expanded');
+      if(aberta||anterior?.passo>passo)return {passo};
+      if(anterior?.passo===passo){
+        if(anterior.duplo||Date.now()-anterior.quando<2200)return {passo};
+        return {passo,elemento:pasta,duplo:true};
       }
-      return passo;
+      return {passo,elemento:seta||pasta,duplo:!seta};
     },anterior);
-    nivel=Math.max(nivel,atual);
-    avancos.set(frame,Math.max(anterior,atual));
-    return atual===3;
+    try{
+      const {passo,duplo,clicar}=await alvo.evaluate(v=>({passo:v.passo,duplo:v.duplo,clicar:!!v.elemento}));
+      nivel=Math.max(nivel,Math.min(passo,2));
+      if(!clicar)return false;
+      // O Ext JS pode exigir a sequência de eventos do mouse, inclusive dblclick.
+      const elemento=await alvo.getProperty('elemento');
+      try{
+        await elemento.asElement().click({clickCount:duplo?2:1,delay:35});
+        avancos.set(frame,{passo,duplo,quando:Date.now()});
+        return passo===3;
+      }finally{await elemento.dispose();}
+    }finally{await alvo.dispose();}
   });
   if(!menu){
     const faltou=['Gestão de Pessoas','Gestão de Pessoas → 4. Documentos e Contratos','4. Documentos e Contratos → 4.1 Buscar Usuário por Nome ou CPF'];
-    erro('Menu não localizado no Portal — '+faltou[nivel]+'. Confira o acesso da conta.',502);
+    // O Portal pode servir a tela por GET na mesma rota da pesquisa por POST.
+    // Nunca passar CPF pela URL ou reutilizar o idSiga de outra sessão.
+    const url=origem+'/PTC_DDD/Usuarios/BuscarUsuariosPorNomeCpf';
+    const resposta=await page.goto(url,{waitUntil:'domcontentloaded',timeout:12000}).catch(()=>null);
+    if(!resposta?.ok()||!page.url().startsWith(origem+'/')||!resposta.headers()['content-type']?.includes('text/html'))
+      erro('Menu não localizado — '+faltou[nivel]+'. A rota de pesquisa não abriu a tela da lupa. Confira o endereço da tela e a permissão da conta.',502);
   }
   const busca=await localizar(browser,f=>f.evaluate(()=>{
     const label=[...document.querySelectorAll('label,td,span,div')].find(e=>e.getClientRects().length&&/^candidato\s*\/\s*colaborador\s*:?$/i.test(e.innerText?.trim()));
@@ -60,24 +76,26 @@ export async function abrirContato(page,pessoa,cpf){
     input.focus();input.select();
     return document.activeElement===input;
   }));
-  if(!busca)erro('Campo Candidato/Colaborador não encontrado no Portal.',502);
-  await busca.page().keyboard.type(nome);
+  if(!busca)erro(menu?'Campo Candidato/Colaborador não encontrado no Portal.':'A opção de busca não apareceu no menu e o endereço direto não exibiu o formulário da lupa.',502);
+  await busca.page().keyboard.type(cpf);
   const pesquisou=await busca.evaluate(()=>{
     const b=[...document.querySelectorAll('button,.x-btn-inner,a,input[type=submit]')].find(e=>e.getClientRects().length&&/^pesquisar$/i.test((e.innerText||e.value||'').trim()));
     b?.click();return !!b;
   });
   if(!pesquisou)erro('Botão Pesquisar indisponível no Portal.',502);
-  const abriu=await busca.waitForFunction((cpf,nome)=>{
+  const acao=await busca.waitForFunction((cpf,nome)=>{
     const normal=v=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase();
     const linhas=[...document.querySelectorAll('tr,.x-grid-item')].filter(r=>r.getClientRects().length&&
       [...r.querySelectorAll('td')].some(c=>c.innerText.replace(/\D/g,'')===cpf)&&
       [...r.querySelectorAll('td')].some(c=>normal(c.innerText)===normal(nome)));
     const linha=linhas.find(r=>!linhas.some(outro=>outro!==r&&r.contains(outro)));
     const lupa=linha?.querySelector('.x-action-col-icon,.x-grid-command,.x-action-col-0,td:first-child img,td:first-child a,td:first-child button');
-    if(!lupa)return false;
-    lupa.click();return true;
+    return lupa||false;
   },{timeout:12000,polling:400},cpf,nome).catch(()=>null);
-  if(!abriu)erro('Não foi possível confirmar o cadastro ou abrir a lupa. Confira o nome no Portal.',422);
+  if(!acao?.asElement())erro('Não foi possível confirmar o cadastro ou localizar a lupa. Confira o nome no Portal.',422);
+  try{
+    await acao.asElement().click();
+  }finally{await acao.dispose().catch(()=>{});}
   const perfil=await localizar(browser,f=>/^\/g360_ddd(?:\/|$)/i.test(new URL(f.url()).pathname)&&f.evaluate(async cpf=>{
     const texto=document.body?.innerText||'';
     if(![...texto.matchAll(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g)].some(m=>m[0].replace(/\D/g,'')===cpf))return false;
