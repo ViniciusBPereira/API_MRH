@@ -13,6 +13,90 @@ async function localizar(browser,teste){
   return null;
 }
 
+// Executada no frame de busca. Nunca escolher a primeira linha por posição.
+export function identificarLupa(cpf,nome){
+  const normal=v=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim();
+  const visivel=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+  const celulas=r=>[...r.querySelectorAll('td,[role=gridcell],.x-grid-cell')].filter(c=>
+    c.closest('tr,[role=row],.x-grid-item')===r&&visivel(c));
+  const linhas=[...document.querySelectorAll('tr,[role=row],.x-grid-item')].filter(visivel)
+    .map(celulas).filter(cs=>cs.some(c=>c.innerText.replace(/\D/g,'').length===11));
+  if(!linhas.length)return {erro:'vazio'};
+  const iguais=linhas.filter(cs=>cs.some(c=>c.innerText.replace(/\D/g,'')===cpf));
+  if(!iguais.length)return {erro:'cpf'};
+  if(iguais.length!==1)return {erro:'duplicado'};
+  const esperado=normal(nome);
+  const confere=iguais[0].some(c=>{
+    const valor=normal(c.innerText);
+    if(!valor||!esperado)return false;
+    if(valor===esperado)return true;
+    // Alguns cadastros cortam o fim do nome. Não aceitar iniciais nem nomes parciais curtos.
+    const [curto,longo]=valor.length<esperado.length?[valor,esperado]:[esperado,valor];
+    return curto.length>=30&&curto.split(' ').length>=3&&longo.startsWith(curto);
+  });
+  if(!confere)return {erro:'nome'};
+  const seletor='.x-action-col-icon,.x-action-col-0,.x-grid-command,.icon-magnifier,[class*="magnifier" i],[title*="consult" i],[aria-label*="consult" i]';
+  const acoes=iguais[0].flatMap(c=>[...c.querySelectorAll(seletor)].filter(visivel));
+  const candidatos=acoes.length?acoes:[...iguais[0][0].querySelectorAll('img,button,a,[role=button]')].filter(visivel);
+  const unicos=candidatos.filter(c=>!candidatos.some(outro=>outro!==c&&c.contains(outro)));
+  return unicos.length===1?{elemento:unicos[0]}:{erro:'lupa'};
+}
+
+async function pesquisar(busca,cpf,nome){
+  const pagina=busca.page();
+  await pagina.keyboard.type(cpf,{delay:25});
+  const botao=await busca.evaluateHandle(cpf=>{
+    if(document.activeElement?.value?.replace(/\D/g,'')!==cpf)return null;
+    return [...document.querySelectorAll('button,.x-btn-inner,a,input[type=submit]')].find(e=>
+      e.getClientRects().length&&/^pesquisar$/i.test((e.innerText||e.value||'').trim()));
+  },cpf);
+  if(!botao.asElement())erro('Confira o campo Candidato/Colaborador e o botão Pesquisar no Portal.',502);
+  let retorno='';
+  const observar=async res=>{
+    const url=new URL(res.url());
+    if(url.origin!==origem||!/^\/PTC_DDD\/Usuarios\/BuscarUsuariosPorNomeCpf\/?$/i.test(url.pathname)||
+      res.request().frame()!==busca||res.request().method()!=='POST')return;
+    if(!res.ok()){retorno='recusada';return;}
+    try{
+      const json=await res.json();
+      const lista=json?.data?.data??json?.data;
+      if(Array.isArray(lista))retorno=!lista.length?'ausente':
+        lista.some(r=>String(r?.cpf??'').replace(/\D/g,'')===cpf)?'grade':'cpf';
+    }catch{ /* Se o formato mudar, conferir os dados da grade. */ }
+  };
+  const mensagens={
+    vazio:'A grade do Portal não exibiu resultados após Pesquisar.',
+    recusada:'O Portal recusou a pesquisa por CPF. Confira a sessão e a permissão da conta.',
+    ausente:'O Portal não encontrou usuário para o CPF da MRH.',
+    grade:'A pesquisa encontrou o CPF, mas a grade do Portal não exibiu a linha correspondente.',
+    cpf:'O CPF exibido na pesquisa difere do CPF da MRH.',
+    duplicado:'O Portal exibiu mais de uma linha com o mesmo CPF. Confira o cadastro.',
+    nome:'O CPF confere, mas o nome no Portal diverge do nome na MRH.',
+    lupa:'CPF e nome conferidos. Não foi possível identificar uma única lupa na linha do Portal.'
+  };
+  pagina.on('response',observar);
+  let motivo='vazio';
+  try{
+    await botao.asElement().click();
+    for(let i=0;i<30;i++){
+      await aguardar(400);
+      if(['recusada','ausente','cpf'].includes(retorno))erro(mensagens[retorno],422);
+      const resultado=await busca.evaluateHandle(identificarLupa,cpf,nome);
+      try{
+        motivo=await resultado.evaluate(r=>r.erro);
+        if(motivo)continue;
+        const acao=await resultado.getProperty('elemento');
+        try{await acao.asElement().click();return;}
+        finally{await acao.dispose().catch(()=>{});}
+      }finally{await resultado.dispose().catch(()=>{});}
+    }
+  }finally{
+    pagina.off('response',observar);
+    await botao.dispose().catch(()=>{});
+  }
+  erro(mensagens[motivo==='vazio'&&retorno?retorno:motivo],422);
+}
+
 // Consulta sob demanda, em um Chromium exclusivo, usando os controles do Portal.
 export async function abrirContato(page,pessoa,cpf){
   const browser=page.browser();
@@ -77,25 +161,7 @@ export async function abrirContato(page,pessoa,cpf){
     return document.activeElement===input;
   }));
   if(!busca)erro(menu?'Campo Candidato/Colaborador não encontrado no Portal.':'A opção de busca não apareceu no menu e o endereço direto não exibiu o formulário da lupa.',502);
-  await busca.page().keyboard.type(cpf);
-  const pesquisou=await busca.evaluate(()=>{
-    const b=[...document.querySelectorAll('button,.x-btn-inner,a,input[type=submit]')].find(e=>e.getClientRects().length&&/^pesquisar$/i.test((e.innerText||e.value||'').trim()));
-    b?.click();return !!b;
-  });
-  if(!pesquisou)erro('Botão Pesquisar indisponível no Portal.',502);
-  const acao=await busca.waitForFunction((cpf,nome)=>{
-    const normal=v=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase();
-    const linhas=[...document.querySelectorAll('tr,.x-grid-item')].filter(r=>r.getClientRects().length&&
-      [...r.querySelectorAll('td')].some(c=>c.innerText.replace(/\D/g,'')===cpf)&&
-      [...r.querySelectorAll('td')].some(c=>normal(c.innerText)===normal(nome)));
-    const linha=linhas.find(r=>!linhas.some(outro=>outro!==r&&r.contains(outro)));
-    const lupa=linha?.querySelector('.x-action-col-icon,.x-grid-command,.x-action-col-0,td:first-child img,td:first-child a,td:first-child button');
-    return lupa||false;
-  },{timeout:12000,polling:400},cpf,nome).catch(()=>null);
-  if(!acao?.asElement())erro('Não foi possível confirmar o cadastro ou localizar a lupa. Confira o nome no Portal.',422);
-  try{
-    await acao.asElement().click();
-  }finally{await acao.dispose().catch(()=>{});}
+  await pesquisar(busca,cpf,nome);
   const perfil=await localizar(browser,f=>/^\/g360_ddd(?:\/|$)/i.test(new URL(f.url()).pathname)&&f.evaluate(async cpf=>{
     const texto=document.body?.innerText||'';
     if(![...texto.matchAll(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g)].some(m=>m[0].replace(/\D/g,'')===cpf))return false;

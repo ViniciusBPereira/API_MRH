@@ -1,6 +1,6 @@
 import puppeteer from 'puppeteer';
 import assert from 'node:assert/strict';
-import {abrirContato} from '../src/modules/rh/g360.js';
+import {abrirContato,identificarLupa} from '../src/modules/rh/g360.js';
 import test from 'node:test';
 for(const estado of ['fechado','parcial','aberto','duplo','direto'])test('RH • menu '+estado+', homônimos, lupa e telefone G360',{skip:!process.env.TEST_RH_CHROMIUM},async()=>{
 const browser=await puppeteer.launch({headless:true,executablePath:process.env.TEST_RH_CHROMIUM,args:['--disable-background-networking']});
@@ -10,6 +10,8 @@ try{
  p.on('request',async req=>{
   const u=new URL(req.url());
   const tela=body=>req.respond({status:200,contentType:'text/html; charset=utf-8',body});
+  if(req.method()==='POST'&&u.pathname==='/PTC_DDD/Usuarios/BuscarUsuariosPorNomeCpf')
+    return req.respond({status:200,contentType:'application/json',body:JSON.stringify({data:{data:[{nome:'EXEMPLO LOCAL',cpf:'00000000000'}],count:0},total:0})});
   if(u.pathname==='/GPS/Home'&&estado==='direto')return tela('<div>Sem menu</div>');
   if(u.pathname==='/GPS/Home')return tela(`<iframe src="/Menu"></iframe><iframe name="resultado"></iframe>`);
   if(u.pathname==='/Menu')return tela(`<div class="x-tree-node-el ${estado==='fechado'?'':'x-tree-node-expanded'}">
@@ -24,7 +26,7 @@ try{
       </div>
     </section>`);
   if(u.pathname==='/Busca'||(estado==='direto'&&req.method()==='GET'&&u.pathname==='/PTC_DDD/Usuarios/BuscarUsuariosPorNomeCpf'&&!u.search))return tela(`<label for="nome">Candidato/Colaborador:</label><input id="nome" type="text"/>
-  <button onclick="if(document.getElementById('nome').value==='00000000000')document.querySelector('table').hidden=false">Pesquisar</button>
+  <button onmousedown="if(document.getElementById('nome').value==='00000000000')fetch('/PTC_DDD/Usuarios/BuscarUsuariosPorNomeCpf',{method:'POST'}).then(()=>document.querySelector('table').hidden=false)">Pesquisar</button>
   <table hidden><tr><td><button onclick="location.href='/erro'">Lupa 1</button></td><td>111.111.111-11</td><td>EXEMPLO LOCAL</td></tr>
   <tr><td><button onclick="location.href='/g360_ddd/?id=ficticio'">Lupa 2</button></td><td>000.000.000-00</td><td>EXEMPLO LOCAL</td></tr></table>`);
   if(u.pathname==='/g360_ddd/')return tela(`<h1>EXEMPLO LOCAL</h1><p>CPF 000.000.000-00</p><button onclick="document.querySelector('aside').innerText='Telefone (11) 90000-0000'">Consultar Contato</button><aside>********</aside>`);
@@ -36,4 +38,25 @@ try{
 
 }finally{await browser.close();}
 
+});
+
+test('RH • grade Ext JS, nome cortado, divergência e ausência de lupa',{skip:!process.env.TEST_RH_CHROMIUM},async()=>{
+  const browser=await puppeteer.launch({headless:true,executablePath:process.env.TEST_RH_CHROMIUM,args:['--disable-background-networking']});
+  try{
+    const p=await browser.newPage();
+    const nome='EXEMPLO FICTICIO DE CADASTRO SILVA';
+    const linha='<div role="row"><div role="gridcell"><i class="icon-magnifier">Lupa</i></div><div role="gridcell">000.000.000-00</div><div role="gridcell">'+nome.slice(0,30)+'</div></div>';
+    const avaliar=async (html,valor=nome)=>{
+      await p.setContent(html);
+      const r=await p.evaluateHandle(identificarLupa,'00000000000',valor);
+      return r.evaluate(v=>v.erro||v.elemento.innerText);
+    };
+    assert.equal(await avaliar(linha),'Lupa');
+    assert.equal(await avaliar(linha,nome.slice(0,12)),'nome');
+    assert.equal(await avaliar(linha,'OUTRO NOME'),'nome');
+    assert.equal(await avaliar(linha.replace('000-00','000-01')),'cpf');
+    assert.equal(await avaliar(linha+linha),'duplicado');
+    assert.equal(await avaliar(linha.replace('icon-magnifier','sem-acao')),'lupa');
+    assert.equal(await avaliar('<div></div>'),'vazio');
+  }finally{await browser.close();}
 });
