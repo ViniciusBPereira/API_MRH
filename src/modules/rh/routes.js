@@ -5,7 +5,7 @@ import pool from '../../config/db.js';
 import {permit} from '../../platform/auth.js';
 import {hasPermission} from '../../platform/catalog.js';
 import {sincronizarPortal} from './servidor.js';
-import {formulario,questoes,validar} from './entrevista.js';
+import {formulario,questoes,validar,tempoExato} from './entrevista.js';
 import {rotasContato} from './contatos.js';
 import {consultarPainel,indicadores,macro,relatorio} from './painel.js';
 import {erro,importar} from './portal.js';
@@ -87,16 +87,16 @@ rh.post('/sincronizar',sincronizar,async(req,res)=>{
 
 rotasContato(rh,pool,operar);
 rh.get('/',async(req,res)=>{
-  const analise=hasPermission(req.user,'rh','respostas');
+  const analise=req.query.visao!=='lista'&&hasPermission(req.user,'rh','respostas');
   const rows=await consultarPainel(pool,req.query,analise);
   const feitas=rows.filter(r=>r.respondido),pendentes=rows.filter(r=>r.status==='Pendente').length;
   const lista=req.query.status?rows.filter(r=>r.status===req.query.status):rows;
   const pagina=Math.max(1,Math.min(Number.parseInt(req.query.pagina)||1,Math.ceil(lista.length/25)));
   const {rows:opcoes}=await pool.query(`SELECT DISTINCT dados->>'cr' cr,dados->>'diretor' diretor,dados->>'gerente' gerente,dados->>'funcao' funcao FROM rh_entrevistas WHERE NOT bloqueada`);
   const {rows:[ultima]}=await pool.query('SELECT criado,origem,gravadas,bloqueadas FROM rh_importacoes ORDER BY id DESC LIMIT 1');
-  res.json({pagina,total:lista.length,ultima,opcoes,indicadores:analise?indicadores(feitas):[],macro:analise?macro(rows):undefined,
+  res.json({semContato:rows.filter(r=>r.status==='Pendente'&&!r.contato).length,pagina,total:lista.length,ultima,opcoes,indicadores:analise?indicadores(feitas):[],macro:analise?macro(rows):undefined,
     resumo:{total:rows.length,feitas:feitas.length,pendentes,futuras:rows.length-pendentes-feitas.length},
-    linhas:lista.slice((pagina-1)*25,pagina*25).map(({respostas,...r})=>r)});
+    linhas:lista.slice((pagina-1)*25,pagina*25).map(({respostas,...r})=>({...r,tempoCasa:tempoExato(r.dados.admissao,r.dia)}))});
 });
 rh.post('/relatorio',permit('rh','respostas'),async(req,res)=>{
   const {filtros={},ids}=req.body||{};
@@ -120,15 +120,33 @@ rh.get('/qr-geral',operar,async(req,res)=>{
   const link=enderecoEntrevista();
   res.json({link,qr:await QRCode.toDataURL(link,{width:960,margin:4,errorCorrectionLevel:'M'})});
 });
-rh.post('/:mrh/convite',operar,async(req,res)=>{
+async function conviteIndividual(db,mrh){
   const base=enderecoEntrevista()+'#';
-  const {rows:[r]}=await pool.query(`UPDATE rh_entrevistas SET
+  const {rows:[r]}=await db.query(`UPDATE rh_entrevistas SET
     convite=CASE WHEN validade>now() AND convite IS NOT NULL THEN convite ELSE $2 END,
     validade=CASE WHEN validade>now() AND convite IS NOT NULL THEN validade ELSE now()+interval '30 days' END
-    WHERE mrh=$1 AND ${elegivel} RETURNING convite,validade`,[req.params.mrh,randomBytes(32).toString('hex')]);
+    WHERE mrh=$1 AND ${elegivel} RETURNING convite,validade,telefone`,[mrh,randomBytes(32).toString('hex')]);
   if(!r)erro('Esta MRH não está disponível para entrevista.',409);
-  const link=base+r.convite;
-  res.json({link,validade:r.validade,qr:await QRCode.toDataURL(link,{width:480,margin:4,errorCorrectionLevel:'M'})});
+  return {link:base+r.convite,validade:r.validade,telefone:r.telefone};
+}
+rh.post('/:mrh/convite',operar,async(req,res)=>{
+  const {link,validade}=await conviteIndividual(pool,req.params.mrh);
+  res.json({link,validade,qr:await QRCode.toDataURL(link,{width:480,margin:4,errorCorrectionLevel:'M'})});
+});
+
+rh.post('/:mrh/whatsapp',operar,async(req,res)=>{
+  const db=await pool.connect();
+  try{
+    await db.query('BEGIN');
+    const {link,telefone}=await conviteIndividual(db,req.params.mrh);
+    if(!telefone||req.body?.telefone!==undefined&&req.body.telefone!==telefone)
+      erro('Confira e salve o número do colaborador antes de abrir o WhatsApp.',409);
+    const {rows:[registro]}=await db.query(`INSERT INTO rh_contatos(mrh,usuario,dia,situacao)
+      VALUES($1,$2,${hoje},'Tentativa de WhatsApp') RETURNING dia::text,situacao,registrado`,[req.params.mrh,req.user.id]);
+    await db.query('COMMIT');
+    res.set('Cache-Control','no-store').json({link,telefone,registro:{...registro,nome:req.user.nome}});
+  }catch(e){await db.query('ROLLBACK');throw e;}
+  finally{db.release();}
 });
 rh.delete('/:mrh/convite',operar,async(req,res)=>{
   const r=await pool.query('UPDATE rh_entrevistas SET convite=NULL,validade=NULL,acesso_geral=NULL,expira_geral=NULL WHERE mrh=$1 AND convite=$2 AND respondido IS NULL',[req.params.mrh,req.body?.chave]);

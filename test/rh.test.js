@@ -68,6 +68,15 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   const convite=await api(200,url,{});
   assert.match(convite.qr,/^data:image\/png;base64,/);
   assert.equal((await api(200,url,{})).link,convite.link);
+  const wpp='/rh/9001/whatsapp';
+  await api(409,wpp,{});
+  await api(200,'/rh/9001/telefone',{telefone:'(11) 90000-0000'},'PUT');
+  await api(409,wpp,{telefone:'11999999999'});
+  const atalho=await api(200,wpp,{});
+  assert.equal(atalho.link,convite.link);
+  assert.equal(atalho.telefone,'5511900000000');
+  assert.equal(atalho.registro.situacao,'Tentativa de WhatsApp');
+  await api(200,'/rh/9001/telefone',{telefone:'',anterior:atalho.telefone},'PUT');
   chave=convite.link.split('#')[1];
   await api(204,url,{chave},'DELETE');
   await api(410,'/entrevista');
@@ -96,6 +105,10 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   await api(410,'/entrevista',{respostas});
   await api(409,url,{});
   await enviar(lote);
+  await api(409,wpp,{});
+  const lista=await api(200,'/rh?visao=lista');
+  assert.deepEqual(lista.indicadores,[]);
+  assert.equal(lista.macro,undefined);
   const painel=await api(200,'/rh');
   assert.deepEqual(painel.resumo,{total:2,feitas:1,pendentes:0,futuras:1});
   assert.equal(painel.indicadores.find(q=>q.k==='motivo').itens[0][1],1);
@@ -117,7 +130,7 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   await api(200,'/rh/9001/contato',{situacao:'Sem sucesso',data:'2024-03-12'});
   await api(200,'/rh/9001/contato',{situacao:'Tentativa de WhatsApp',...tel});
   const hist=await api(200,'/rh/9001/contato');
-  assert.equal(hist.historico.length,2);
+  assert.equal(hist.historico.length,3);
   assert.equal(hist.historico[0].situacao,'Tentativa de WhatsApp');
   assert.equal((await api(200,'/rh?contato=Tentativa%20de%20WhatsApp')).total,1);
   await enviar(lote);

@@ -18,7 +18,7 @@ export async function consultarPainel(pool,filtros,analise,exportar=false,ids){
     if(!Array.isArray(ids)||!ids.length||ids.some(id=>typeof id!=='string'||!/^\d{1,20}$/.test(id)))erro('Seleção inválida.');
     filtrar('e.mrh=ANY(?::text[])',ids);
   }
-  const {rows}=await pool.query(`SELECT e.mrh,dados,ultimo_dia::text AS dia,respondido,
+  const {rows}=await pool.query(`SELECT e.mrh,dados,telefone IS NOT NULL AS tem_telefone,ultimo_dia::text AS dia,respondido,
     CASE WHEN respondido IS NOT NULL THEN 'Respondida' WHEN ultimo_dia>${hoje} THEN 'Futura' ELSE 'Pendente' END AS status,
     CASE WHEN convite IS NOT NULL AND validade>now() THEN validade END AS validade,
     c.situacao AS contato,c.dia::text AS data_contato
@@ -27,8 +27,8 @@ export async function consultarPainel(pool,filtros,analise,exportar=false,ids){
       SELECT situacao,dia FROM rh_contatos WHERE mrh=e.mrh ORDER BY dia DESC,id DESC LIMIT 1
     ) c ON true WHERE ${cond.join(' AND ')} ORDER BY ultimo_dia DESC,e.mrh DESC`,valores);
   for(const r of rows){
-    r.dados.tempo=permanencia(r.dados.admissao,r.dia);
-    r.tempoCasa=tempoExato(r.dados.admissao,r.dia);
+    if(analise||tempo)r.dados.tempo=permanencia(r.dados.admissao,r.dia);
+    if(exportar)r.tempoCasa=tempoExato(r.dados.admissao,r.dia);
     if(r.respostas)r.respostas.tempo=r.dados.tempo;
   }
   return tempo?rows.filter(r=>r.dados.tempo===tempo):rows;
