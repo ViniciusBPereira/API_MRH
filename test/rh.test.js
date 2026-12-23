@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {setupDatabase} from './database.js';
 import pool from '../src/config/db.js';
 import {importar,normalizar} from '../src/modules/rh/portal.js';
-import {formulario,validar,permanencia} from '../src/modules/rh/entrevista.js';
+import {indicadores} from '../src/modules/rh/painel.js';
+import {formulario,validar,permanencia,tempoExato} from '../src/modules/rh/entrevista.js';
 const exemplo={DS_ID:9001,RA_FILIAL:'02',RA_MAT:'000123',RA_NOME:'Exemplo da Silva',RA_CPF:'00000000000',RA_SALARIO:12345,
   DS_CR:'01234 ',CTT_DESC01:'Unidade exemplo',CTT_XNDIRE:'Diretoria A',CTT_XNGERE:'Gerência A',RA_ADMISSA:'20240101',
   RJ_DESC:'VIGILANTE',DS_ID_PROCESSO_RESCISAO:4,TR_DESCRICAO:'PEDIDO DE DEMISSÃO',DS_ULTIMO_DIA_TRABALHO_EFETIVO:'20240312',DS_ULT_DIA_TRAB:'20240314'};
@@ -17,7 +18,11 @@ test('RH • intervalo de experiência, campos sensíveis e ramificação da dis
   assert.throws(()=>normalizar([exemplo,exemplo]),/mesma MRH/);
   const form=formulario(p.dados);
   const resp=Object.fromEntries(form.perguntas.map(q=>[q.id,q.opcoes?.[0]||'']));
-  assert.throws(()=>validar(p.dados,{...resp,esclarecido:''}),/esclarecido/);
+  assert.ok(!form.perguntas.some(q=>['tipo','tempo','esclarecido'].includes(q.id)));
+  assert.throws(()=>validar({...p.dados,codigo:'2'},{...resp,esclarecido:''}),/esclarecido/);
+  assert.throws(()=>validar(p.dados,{...resp,melhoria:[]}),/melhoria/);
+  assert.throws(()=>validar(p.dados,{...resp,melhoria:['xxx']}),/melhoria/);
+  assert.deepEqual(validar(p.dados,resp).melhoria,[resp.melhoria]);
   assert.equal(validar(p.dados,{...resp,...form.iniciais}).esclarecido,undefined);
 });
 test('RH • acesso explícito, importação, QR, convite único, respostas e indicadores',async t=>{
@@ -69,9 +74,10 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   chave=(await api(200,url,{})).link.split('#')[1];
   const form=await api(200,'/entrevista');
   assert.equal(form.primeiroNome,'Exemplo');
+  assert.equal(form.tempoCasa,'2 meses, 11 dias');
   assert.doesNotMatch(JSON.stringify(form),/da Silva|000123|00000000000|Gerência A/);
   await api(400,'/entrevista',{respostas:{}});
-  const respostas={...Object.fromEntries(form.perguntas.map(q=>[q.id,q.opcoes?.[0]||''])),...form.iniciais,comentario:'Teste de comentário'};
+  const respostas={...Object.fromEntries(form.perguntas.map(q=>[q.id,q.opcoes?.[0]||''])),...form.iniciais,melhoria:form.perguntas.find(q=>q.id==='melhoria').opcoes.slice(0,2),comentario:'Teste de comentário'};
   const geral=await api(200,'/rh/qr-geral');
   assert.equal(new URL(geral.link).pathname,'/entrevista-desligamento');
   assert.equal(new URL(geral.link).hash,'');
@@ -95,6 +101,28 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   assert.equal(painel.indicadores.find(q=>q.k==='motivo').itens[0][1],1);
   assert.doesNotMatch(JSON.stringify(painel),/Teste de comentário/);
   assert.ok((await api(200,'/rh/9001/respostas')).some(q=>q.valor==='Teste de comentário'));
+  const rel=()=>api(200,'/rh/relatorio',{ids:['9001']});
+  const resultado=await rel();
+  assert.equal(resultado.linhas[0].tempoCasa,'2 meses, 11 dias');
+  assert.equal(resultado.linhas[0].respostas.comentario,'Teste de comentário');
+  assert.equal(resultado.indicadores.find(v=>v.k==='melhoria').base,1);
+  assert.equal(resultado.indicadores.find(v=>v.k==='melhoria').itens.length,2);
+  assert.equal(resultado.macro.contratos[0].feitas,1);
+  await api(400,'/rh/relatorio',{ids:[]});
+  await api(409,'/rh/relatorio',{ids:['9001','9002']});
+  await api(400,'/rh/9001/telefone',{telefone:'123'},'PUT');
+  const tel=await api(200,'/rh/9001/telefone',{telefone:'(11) 90000-0000'},'PUT');
+  assert.equal(tel.telefone,'5511900000000');
+  await api(400,'/rh/9001/contato',{situacao:'Contato realizado',data:'2099-12-31'});
+  await api(200,'/rh/9001/contato',{situacao:'Sem sucesso',data:'2024-03-12'});
+  await api(200,'/rh/9001/contato',{situacao:'Tentativa de WhatsApp',...tel});
+  const hist=await api(200,'/rh/9001/contato');
+  assert.equal(hist.historico.length,2);
+  assert.equal(hist.historico[0].situacao,'Tentativa de WhatsApp');
+  assert.equal((await api(200,'/rh?contato=Tentativa%20de%20WhatsApp')).total,1);
+  await enviar(lote);
+  assert.equal((await api(200,'/rh/9001/contato')).telefone,tel.telefone);
+  assert.ok(!JSON.stringify(await rel()).includes(tel.telefone));
   chave=individual;
   await api(410,'/entrevista');
   assert.deepEqual(await api(404,identificar,pessoa),falha);
@@ -120,8 +148,19 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   await api(410,'/entrevista');
   for(let n=0;n<3;n++)await api(404,identificar,{});
   await api(429,identificar,pessoa);
+  await enviar([{...exemplo,DS_ID:9301,RA_MAT:'000012',RA_NOME:'Teste de exportação'}]);
+  await db.query("UPDATE rh_entrevistas SET respondido=now(),respostas=$1 WHERE mrh='9301'",[JSON.stringify({...respostas,melhoria:respostas.melhoria[0]})]);
+  const duas=await api(200,'/rh/relatorio',{ids:['9001','9301']});
+  assert.equal(duas.linhas.length,2);
+  assert.equal(duas.indicadores.find(q=>q.k==='melhoria').base,2);
+  const filtrado=await api(200,'/rh/relatorio',{filtros:{busca:'exportação'}});
+  assert.deepEqual(filtrado.linhas.map(l=>l.mrh),['9301']);
   await permitir(['view']);
   await api(403,'/rh/qr-geral');
+  await api(403,'/rh/relatorio',{});
+  await api(403,'/rh/9001/contato');
+  await api(403,'/rh/9001/g360',{});
+  assert.ok(!JSON.stringify(await api(200,'/rh')).includes(tel.telefone));
   assert.deepEqual((await api(200,'/rh')).indicadores,[]);
   await api(403,'/rh/9001/respostas');
   await api(403,url,{});
@@ -188,4 +227,14 @@ test('RH • paginação e falhas do Portal sem expor o conteúdo da resposta',a
     paginas=[um,ultima];
     await assert.rejects(executar(),e=>e.statusRh===502&&/página 2/.test(e.message)&&regex.test(e.message)&&!e.message.includes('privado'));
   }
+});
+
+test('RH • tempo por calendário e análise conjunta de respostas antigas e múltiplas',()=>{
+  assert.equal(tempoExato('2024-02-29','2025-02-28'),'1 ano');
+  assert.equal(tempoExato('2025-01-31','2025-03-01'),'1 mês, 1 dia');
+  assert.equal(tempoExato('2025-01-01','2025-01-01'),'0 dias');
+  assert.equal(tempoExato('2025-01-02','2025-01-01'),'');
+  const q=indicadores([{respostas:{melhoria:'A'}},{respostas:{melhoria:['A','B','B']}}]).find(v=>v.k==='melhoria');
+  assert.deepEqual(q.itens,[['A',2],['B',1]]);
+  assert.equal(q.base,2);
 });

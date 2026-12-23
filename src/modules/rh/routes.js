@@ -6,7 +6,9 @@ import {permit} from '../../platform/auth.js';
 import {hasPermission} from '../../platform/catalog.js';
 import {sincronizarPortal} from './servidor.js';
 import {formulario,questoes,validar} from './entrevista.js';
-import {dia,erro,importar} from './portal.js';
+import {rotasContato} from './contatos.js';
+import {consultarPainel,indicadores,macro,relatorio} from './painel.js';
+import {erro,importar} from './portal.js';
 
 export const rh=Router(),entrevistas=Router();
 const hoje="(now() AT TIME ZONE 'America/Sao_Paulo')::date";
@@ -51,21 +53,21 @@ entrevistas.post('/identificar',async(req,res)=>{
     acesso_geral=CASE WHEN expira_geral>now()+interval '15 minutes' AND acesso_geral IS NOT NULL THEN acesso_geral ELSE $3 END,
     expira_geral=now()+interval '30 minutes'
     WHERE mrh=$1 AND dados=$2::jsonb AND ${elegivel}
-    RETURNING acesso_geral,dados`,[mrh,JSON.stringify(dados),randomBytes(32).toString('hex')]);
+    RETURNING acesso_geral,dados,ultimo_dia::text AS dia`,[mrh,JSON.stringify(dados),randomBytes(32).toString('hex')]);
   if(!acesso)indisponivel();
-  res.json({chave:acesso.acesso_geral,form:formulario(acesso.dados)});
+  res.json({chave:acesso.acesso_geral,form:formulario(acesso.dados,acesso.dia)});
 });
 
 entrevistas.use(async(req,res,next)=>{
   const chave=req.get('X-Entrevista')||'';
   if(!/^[a-f0-9]{64}$/.test(chave))erro('Link inválido ou encerrado.',410);
   await limitar('rh:'+req.ip,120);
-  const {rows:[registro]}=await pool.query('SELECT dados FROM rh_entrevistas WHERE '+ativo,[chave]);
+  const {rows:[registro]}=await pool.query('SELECT dados,ultimo_dia::text AS dia FROM rh_entrevistas WHERE '+ativo,[chave]);
   if(!registro)erro('Este link já foi usado, expirou ou está indisponível.',410);
-  req.entrevista={chave,dados:registro.dados};
+  req.entrevista={chave,dados:registro.dados,dia:registro.dia};
   next();
 });
-entrevistas.get('/',(req,res)=>res.json(formulario(req.entrevista.dados)));
+entrevistas.get('/',(req,res)=>res.json(formulario(req.entrevista.dados,req.entrevista.dia)));
 entrevistas.post('/',async(req,res)=>{
   const {dados,chave}=req.entrevista;
   let respostas;
@@ -83,44 +85,31 @@ rh.post('/sincronizar',sincronizar,async(req,res)=>{
   res.json(await importar(pool,lista,req.user.id,'Servidor'));
 });
 
-function distribuicao(lista,campo){
-  const mapa=new Map();
-  for(const item of lista){
-    const valor=item.respostas[campo];
-    if(valor)mapa.set(valor,(mapa.get(valor)||0)+1);
-  }
-  return [...mapa].sort((a,b)=>b[1]-a[1]);
-}
+rotasContato(rh,pool,operar);
 rh.get('/',async(req,res)=>{
-  const {de,ate,cr,diretor,gerente,busca,tempo,status}=req.query;
-  const cond=['NOT bloqueada'],valores=[];
-  function filtrar(sql,v){valores.push(v);cond.push(sql.replaceAll('?', '$'+valores.length));}
-  for(const valor of Object.values(req.query))if(typeof valor!=='string'||valor.length>220)erro('Filtro inválido.');
-  if((de&&!dia(de))||(ate&&!dia(ate))||(de&&ate&&de>ate))erro('Confira o intervalo de datas.');
-  if(de)filtrar('ultimo_dia>=?',de);
-  if(ate)filtrar('ultimo_dia<=?',ate);
-  for(const [k,v] of Object.entries({cr,diretor,gerente,tempo}))if(v)filtrar("dados->>'"+k+"'=?",v);
-  if(busca)filtrar("strpos(lower(concat_ws(' ',mrh,dados->>'nome',dados->>'matricula',dados->>'cr',dados->>'posto')),lower(?::text))>0",busca.trim());
   const analise=hasPermission(req.user,'rh','respostas');
-  const {rows}=await pool.query(`SELECT mrh,dados,ultimo_dia::text AS dia,respondido,
-    CASE WHEN respondido IS NOT NULL THEN 'Respondida' WHEN ultimo_dia>${hoje} THEN 'Futura' ELSE 'Pendente' END AS status,
-    CASE WHEN convite IS NOT NULL AND validade>now() THEN validade END AS validade
-    ${analise?",respostas - 'comentario' AS respostas":''}
-    FROM rh_entrevistas WHERE ${cond.join(' AND ')} ORDER BY ultimo_dia DESC,mrh DESC`,valores);
+  const rows=await consultarPainel(pool,req.query,analise);
   const feitas=rows.filter(r=>r.respondido),pendentes=rows.filter(r=>r.status==='Pendente').length;
-  const lista=status?rows.filter(r=>r.status===status):rows;
+  const lista=req.query.status?rows.filter(r=>r.status===req.query.status):rows;
   const pagina=Math.max(1,Math.min(Number.parseInt(req.query.pagina)||1,Math.ceil(lista.length/25)));
-  const {rows:opcoes}=await pool.query(`SELECT DISTINCT dados->>'cr' cr,dados->>'diretor' diretor,dados->>'gerente' gerente FROM rh_entrevistas WHERE NOT bloqueada`);
+  const {rows:opcoes}=await pool.query(`SELECT DISTINCT dados->>'cr' cr,dados->>'diretor' diretor,dados->>'gerente' gerente,dados->>'funcao' funcao FROM rh_entrevistas WHERE NOT bloqueada`);
   const {rows:[ultima]}=await pool.query('SELECT criado,origem,gravadas,bloqueadas FROM rh_importacoes ORDER BY id DESC LIMIT 1');
-  const indicadores=analise?questoes.filter(([k,,op])=>op&&k!=='funcao').map(([k,titulo])=>({k,titulo,itens:distribuicao(feitas,k)})):[];
-  res.json({pagina,total:lista.length,ultima,opcoes,indicadores,
+  res.json({pagina,total:lista.length,ultima,opcoes,indicadores:analise?indicadores(feitas):[],macro:analise?macro(rows):undefined,
     resumo:{total:rows.length,feitas:feitas.length,pendentes,futuras:rows.length-pendentes-feitas.length},
     linhas:lista.slice((pagina-1)*25,pagina*25).map(({respostas,...r})=>r)});
+});
+rh.post('/relatorio',permit('rh','respostas'),async(req,res)=>{
+  const {filtros={},ids}=req.body||{};
+  if(!filtros||typeof filtros!=='object'||Array.isArray(filtros))erro('Filtros inválidos.');
+  const rows=await consultarPainel(pool,filtros,true,true,ids);
+  if(!rows.length)erro('Não há entrevistas respondidas nesta seleção.');
+  if(ids&&rows.length!==new Set(ids).size)erro('A seleção mudou. Atualize a lista e selecione novamente.',409);
+  res.json(relatorio(rows));
 });
 rh.get('/:mrh/respostas',permit('rh','respostas'),async(req,res)=>{
   const {rows:[r]}=await pool.query('SELECT respostas FROM rh_entrevistas WHERE mrh=$1 AND NOT bloqueada AND respondido IS NOT NULL',[req.params.mrh]);
   if(!r)erro('Entrevista indisponível.',404);
-  res.json(questoes.filter(([k])=>k in r.respostas).map(([k,titulo])=>({titulo,valor:r.respostas[k]})));
+  res.json(questoes.filter(([k])=>k in r.respostas).map(([k,titulo])=>({id:k,titulo,valor:r.respostas[k]})));
 });
 function enderecoEntrevista(){
   const url=new URL(process.env.RH_LINK_BASE_URL||process.env.NC_LINK_BASE_URL||'http://localhost:5173');

@@ -1,3 +1,4 @@
+import {abrirContato} from './g360.js';
 import puppeteer from 'puppeteer';
 import {dia,erro} from './portal.js';
 
@@ -7,7 +8,7 @@ let emCurso=false,proximo=0;
 const caminho='/SRH_DDD/Rescisao/BuscarRescisoesEncerradas';
 
 // Executada na sessão autenticada do Chromium. Retorna somente campos da entrevista.
-export async function lerPagina({de,ate,page,rota}){
+export async function lerPagina({de,ate,page,rota,conferir}){
   const campos='DS_ID RA_NOME RA_MAT DS_MAT RA_FILIAL DS_FILIAL DS_CR CTT_RES CTT_DESC01 CR RJ_DESC RA_ADMISSA DS_ULTIMO_DIA_TRABALHO_EFETIVO DS_ULT_DIA_TRAB TR_ULTIMO_DIA_TRAB DS_ID_PROCESSO_RESCISAO TR_DESCRICAO CTT_XNDIRE CTT_XNGERE D_E_L_E_T_'.split(' ');
   if(location.origin!=='https://portal.gpssa.com.br')return {falha:'sessao'};
   const url=new URL(rota,location.origin);
@@ -33,7 +34,12 @@ export async function lerPagina({de,ate,page,rota}){
       .filter(v=>/^\d+$/.test(String(v))).map(Number);
     const total=contagens.find(n=>n>0)??contagens[0];
     return {total,
-      data:lista.map(r=>Object.fromEntries(campos.map(k=>[k,r[k]])))};
+      data:lista.map(r=>{
+        const linha=Object.fromEntries(campos.map(k=>[k,r[k]]));
+        // Apenas uma consulta de contato pode conferir o CPF desta MRH em memória.
+        if(conferir&&String(r.DS_ID)===conferir)linha.documento=r.RA_CPF||r.DS_CPF;
+        return linha;
+      })};
   }catch(e){return {falha:e.name==='TimeoutError'?'tempo':'rede'};}
 }
 
@@ -116,14 +122,22 @@ async function abrirModulo(page){
   return {frame:frame||page,rota};
 }
 
-export async function sincronizarPortal(periodo,launch=opts=>puppeteer.launch(opts)){
+export function sincronizarPortal(periodo,launch){
+  return executarPortal(periodo,launch);
+}
+
+export function consultarTelefone(pessoa){
+  return executarPortal({de:pessoa.dia,ate:pessoa.dia},undefined,pessoa);
+}
+
+async function executarPortal(periodo,launch=opts=>puppeteer.launch(opts),pessoa){
   const de=dia(periodo?.de),ate=dia(periodo?.ate);
   if(!de||!ate||de>ate)erro('Confira o período da sincronização.');
   const {RH_PORTAL_USUARIO:usuario,RH_PORTAL_SENHA:senha}=process.env;
   if(!usuario||!senha)erro('Configure RH_PORTAL_USUARIO e RH_PORTAL_SENHA no Backend.',503);
-  if(emCurso||Date.now()<proximo)erro('Aguarde um minuto antes de iniciar outra consulta ao Portal.',429);
+  if(emCurso||(!pessoa&&Date.now()<proximo))erro('Aguarde um minuto antes de iniciar outra consulta ao Portal.',429);
   emCurso=true;
-  proximo=Date.now()+60000;
+  if(!pessoa)proximo=Date.now()+60000;
   let browser,timer,expirou=false;
   let aviso='Não foi possível abrir o Portal GPS no servidor. Confira o Chromium e o acesso à rede.';
   try{
@@ -147,7 +161,16 @@ export async function sincronizarPortal(periodo,launch=opts=>puppeteer.launch(op
     await page.waitForFunction(()=>document.readyState==='complete'&&document.body?.childElementCount>0,{timeout:20000});
     const {frame,rota}=await abrirModulo(page);
     aviso='O Portal interrompeu a consulta de Rescisões Encerradas.';
-    return await consultar(frame,{de:de.replaceAll('-',''),ate:ate.replaceAll('-','')},rota);
+    const periodoPortal={de:de.replaceAll('-',''),ate:ate.replaceAll('-','')};
+    if(!pessoa)return await consultar(frame,periodoPortal,rota);
+    const registros=await consultar(frame,{...periodoPortal,conferir:pessoa.mrh},rota);
+    const item=registros.find(r=>String(r.DS_ID)===pessoa.mrh);
+    const cpf=String(item?.documento||'').replace(/\D/g,'');
+    if(cpf.length!==11||String(item.RA_MAT||item.DS_MAT).trim()!==pessoa.dados.matricula||
+      String(item.RA_FILIAL||item.DS_FILIAL||'').trim()!==pessoa.dados.filial)
+      erro('Não foi possível conferir a MRH no Portal pelo último dia de trabalho. Confira o cadastro e informe o telefone manualmente.',422);
+    aviso='Não foi possível concluir a consulta do G360.';
+    return await abrirContato(page,pessoa,cpf);
   }catch(e){
     if(expirou)erro('O Portal excedeu dois minutos. Selecione um período menor.',504);
     if(e.statusRh)throw e;

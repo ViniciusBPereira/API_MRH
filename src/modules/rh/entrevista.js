@@ -10,7 +10,7 @@ export const questoes=[
   ['horario','Qual era o seu horário de trabalho?',null,true],
   ['funcao','Qual era a sua função?',cargos],
   ['posto','Em qual posto você atuava?',null,true],
-  ['tempo','Quanto tempo você trabalhou no Grupo GPS?',tempo],
+  ['tempo','Tempo de casa',tempo],
   ['recepcao','Como foi a recepção nos primeiros dias?',bom],
   ['treinamento','Recebeu treinamento e orientação no início das atividades?',sim],
   ['atividades','As atividades correspondiam às informações recebidas na seleção e na contratação?',bom],
@@ -18,11 +18,11 @@ export const questoes=[
   ['relacao','Como era o relacionamento com seus líderes, encarregados e supervisores?',bom],
   ['materiais','Como você avalia os EPIs, uniformes e materiais de trabalho disponibilizados?',bom],
   ['estrutura','Como você avalia as condições estruturais do seu local de trabalho?',['Boa','Ruim']],
-  ['tipo','Qual foi o tipo de desligamento?',tipos],
+  ['tipo','Tipo de desligamento informado anteriormente',tipos],
   ['esclarecido','O motivo apresentado foi esclarecido de forma compreensível?',sim],
   ['motivo','Qual foi o motivo do desligamento?',motivos],
   ['retorno','Retornaria ao Grupo GPS em uma nova oportunidade?',sim],
-  ['melhoria','Na sua opinião, qual aspecto do Grupo GPS mais precisa de melhoria?',melhorias],
+  ['melhoria','Na sua opinião, quais aspectos do Grupo GPS mais precisam de melhoria?',melhorias],
   ['indicacao','Indicaria o Grupo GPS para alguém?',sim],
   ['comentario','Gostaria de compartilhar alguma sugestão, experiência ou informação adicional sobre seu período no Grupo GPS?',null,true]
 ];
@@ -33,20 +33,36 @@ export function permanencia(inicio,fim){
   const ate=n=>new Date(Date.UTC(a,m-1+n,Math.min(d,new Date(Date.UTC(a,m+n,0)).getUTCDate()))).toISOString().slice(0,10);
   return tempo[fim<=ate(3)?0:fim<=ate(12)?1:fim<=ate(36)?2:3];
 }
-export function formulario(d){
-  const codigo=({5:4,16:1,17:3})[d.codigo]||d.codigo;
-  const tipo=tipos.find(t=>t.startsWith(codigo+' - '))||d.tipo;
-  const iniciais={funcao:d.funcao,posto:d.posto,tempo:d.tempo,tipo};
-  const perguntas=questoes.map(([id,titulo,opcoes,opcional])=>({
-    id,titulo,opcional:Boolean(opcional),opcoes:opcoes&&iniciais[id]&&!opcoes.includes(iniciais[id])?[iniciais[id],...opcoes]:opcoes
-  }));
-  return {primeiroNome:d.nome.split(' ')[0],iniciais,perguntas};
+export function tempoExato(inicio,fim){
+  if(!inicio||!fim||inicio>fim)return '';
+  const [a,m,d]=inicio.split('-').map(Number),[ano,mes]=fim.split('-').map(Number);
+  const marco=n=>Date.UTC(a,m-1+n,Math.min(d,new Date(Date.UTC(a,m+n,0)).getUTCDate()));
+  let meses=(ano-a)*12+mes-m;
+  if(marco(meses)>Date.parse(fim))meses--;
+  const dias=Math.round((Date.parse(fim)-marco(meses))/86400000);
+  return [[Math.floor(meses/12),'ano','anos'],[meses%12,'mês','meses'],[dias,'dia','dias']]
+    .filter(([n])=>n).map(([n,s,p])=>n+' '+(n===1?s:p)).join(', ')||'0 dias';
+}
+
+export function formulario(d,ultimo){
+  const iniciais={funcao:d.funcao,posto:d.posto};
+  const perguntas=questoes.filter(([id])=>!['tipo','tempo'].includes(id)&&(id!=='esclarecido'||dispensa(d.codigo)))
+    .map(([id,titulo,opcoes,opcional])=>({
+      id,titulo,opcional:Boolean(opcional),opcoes:opcoes&&iniciais[id]&&!opcoes.includes(iniciais[id])?[iniciais[id],...opcoes]:opcoes
+    }));
+  return {primeiroNome:d.nome.split(' ')[0],iniciais,perguntas,tempoCasa:tempoExato(d.admissao,ultimo)};
 }
 export function validar(d,respostas){
   const resultado={};
   for(const {id,titulo,opcoes,opcional} of formulario(d).perguntas){
-    if(id==='esclarecido'&&!dispensa(resultado.tipo))continue;
     const v=respostas?.[id]??'';
+    if(id==='melhoria'){
+      const escolhas=Array.isArray(v)?v:[v];
+      if(!escolhas.length||escolhas.length>opcoes.length||escolhas.some(o=>!opcoes.includes(o)))
+        throw new Error('Selecione pelo menos uma melhoria.');
+      resultado[id]=[...new Set(escolhas)];
+      continue;
+    }
     if(typeof v!=='string'||v.includes('\0')||v.length>(id==='comentario'?2000:250)||
       (!opcional&&!v.trim())||(opcoes&&!opcoes.includes(v)))throw new Error('Confira a resposta de “'+titulo+'”');
     resultado[id]=v.trim();
