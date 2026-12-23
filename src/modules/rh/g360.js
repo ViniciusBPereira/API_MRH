@@ -17,20 +17,40 @@ async function localizar(browser,teste){
 export async function abrirContato(page,pessoa,cpf){
   const browser=page.browser();
   const nome=pessoa.dados.nome;
-  const menu=await localizar(browser,f=>f.evaluate(()=>[...document.querySelectorAll('.x-tree-node-text,.x-tree-node-anchor,.x-tree-node-el a span,.x-tree-cell-inner span')]
-    .some(e=>e.getClientRects().length&&/documentos e contratos|buscar usu.rio por nome/i.test(e.textContent))));
-  if(!menu)erro('Menu Documentos e Contratos não localizado no Portal.',502);
-  const clicou=await menu.waitForFunction(()=>{
-    const itens=[...document.querySelectorAll('.x-tree-node-text,.x-tree-node-anchor,.x-tree-node-el a span,.x-tree-cell-inner span')].filter(e=>e.getClientRects().length);
-    const link=itens.find(e=>/buscar usu.rio por nome/i.test(e.textContent));
-    if(link){link.click();return true;}
-    const pasta=itens.find(e=>/documentos e contratos/i.test(e.textContent));
-    const linha=pasta?.closest('tr,.x-tree-node-el,.x-grid-item')||pasta?.parentElement;
-    if(linha&&!linha.closest('.x-grid-tree-node-expanded,.x-tree-node-expanded,[aria-expanded="true"]'))
-      linha.querySelector('.x-tree-expander,.x-tree-ec-icon')?.click();
-    return false;
-  },{timeout:6500,polling:700}).catch(()=>null);
-  if(!clicou)erro('A conta não localizou Buscar Usuário por Nome ou CPF no menu do Portal.',502);
+  // A árvore do Ext JS pode carregar cada nível sob demanda, inclusive em outro frame.
+  const avancos=new WeakMap();
+  let nivel=0;
+  const menu=await localizar(browser,async frame=>{
+    const anterior=avancos.get(frame)||0;
+    const atual=await frame.evaluate(anterior=>{
+      const normal=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
+      const itens=[...document.querySelectorAll('.x-tree-node-text,.x-tree-node-anchor,.x-tree-node-el a span,.x-tree-cell-inner span,.x-tree-cell-inner,[role=treeitem]')]
+        .filter(e=>e.getClientRects().length);
+      const achar=nome=>itens.findLast(e=>normal(e.innerText||e.textContent).replace(/^\d+/,'').startsWith(nome));
+      const link=achar('buscarusuariopornome');
+      if(link){link.click();return 3;}
+      const documentos=achar('documentosecontratos');
+      const pasta=documentos||achar('gestaodepessoas');
+      if(!pasta)return 0;
+      const passo=documentos?2:1;
+      if(anterior>=passo)return anterior;
+      const linha=pasta.closest('.x-tree-node-el,tr,.x-grid-item,[role=treeitem]')||pasta.parentElement;
+      const seta=linha.querySelector('.x-tree-expander,.x-tree-ec-icon,.x-tree-elbow-plus,.x-tree-elbow-end-plus');
+      const aberta='.x-grid-tree-node-expanded,.x-tree-node-expanded,[aria-expanded="true"]';
+      if(!linha.matches(aberta)&&!linha.querySelector('.x-tree-elbow-minus,.x-tree-elbow-end-minus')&&
+        !linha.closest('table.x-grid-tree-node-expanded,.x-grid-item.x-grid-tree-node-expanded')){
+        (seta||pasta).click();
+      }
+      return passo;
+    },anterior);
+    nivel=Math.max(nivel,atual);
+    avancos.set(frame,Math.max(anterior,atual));
+    return atual===3;
+  });
+  if(!menu){
+    const faltou=['Gestão de Pessoas','Gestão de Pessoas → 4. Documentos e Contratos','4. Documentos e Contratos → 4.1 Buscar Usuário por Nome ou CPF'];
+    erro('Menu não localizado no Portal — '+faltou[nivel]+'. Confira o acesso da conta.',502);
+  }
   const busca=await localizar(browser,f=>f.evaluate(()=>{
     const label=[...document.querySelectorAll('label,td,span,div')].find(e=>e.getClientRects().length&&/^candidato\s*\/\s*colaborador\s*:?$/i.test(e.innerText?.trim()));
     if(!label)return false;
