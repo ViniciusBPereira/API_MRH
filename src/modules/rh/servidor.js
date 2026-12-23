@@ -1,6 +1,6 @@
 import {abrirContato} from './g360.js';
 import puppeteer from 'puppeteer';
-import {dia,erro} from './portal.js';
+import {dia,erro,normalizar} from './portal.js';
 
 const origem='https://portal.gpssa.com.br';
 let emCurso=false,proximo=0;
@@ -37,7 +37,7 @@ export async function lerPagina({de,ate,page,rota,conferir}){
       data:lista.map(r=>{
         const linha=Object.fromEntries(campos.map(k=>[k,r[k]]));
         // Apenas uma consulta de contato pode conferir o CPF desta MRH em memória.
-        if(conferir&&String(r.DS_ID)===conferir)linha.documento=r.RA_CPF||r.DS_CPF;
+        if(conferir&&String(r.DS_ID).trim()===conferir)linha.documentos=[r.RA_CPF,r.DS_CPF];
         return linha;
       })};
   }catch(e){return {falha:e.name==='TimeoutError'?'tempo':'rede'};}
@@ -65,6 +65,11 @@ export async function consultar(frame,periodo,rota=caminho){
       falhar('HTTP '+Number(r.status)+' — '+(detalhe[r.status]||'erro no Portal GPS')+'.');
     }
     if(r.falha)falhar(falhas[r.falha]||'resposta inesperada.');
+    if(periodo.conferir){
+      const achados=r.data.filter(item=>String(item.DS_ID).trim()===periodo.conferir);
+      if(achados.length>1)falhar('o Portal retornou mais de um vínculo para a mesma MRH.');
+      if(achados.length)return achados;
+    }
     // Zero não limita a leitura. Algumas consultas devolvem a lista inteira
     // para qualquer page. Só encerrar nesse caso se a resposta for idêntica.
     if(page===2&&primeiraSemTotal&&r.total===0&&r.data.length===data.length&&
@@ -126,6 +131,29 @@ export function sincronizarPortal(periodo,launch){
   return executarPortal(periodo,launch);
 }
 
+export async function localizarDocumento(frame,rota,pessoa){
+  const conferir=String(pessoa.mrh).trim();
+  const base=dia(pessoa.dia);
+  if(!base||!/^\d{1,20}$/.test(conferir))erro('Confira a MRH e o último dia de trabalho.',422);
+  const limite=n=>new Date(Date.parse(base)+n*86400000).toISOString().slice(0,10).replaceAll('-','');
+  // A data usada pelo filtro do Portal pode diferir do último dia efetivo.
+  for(const margem of [31,90]){
+    const periodo={de:limite(-margem),ate:limite(margem),conferir};
+    const registros=await consultar(frame,periodo,rota);
+    const item=registros.find(r=>String(r.DS_ID).trim()===conferir);
+    if(!item)continue;
+    const [atual]=normalizar([item]);
+    if(atual.bloqueada)erro('Esta MRH está bloqueada no Portal. Atualize a sincronização.',422);
+    if(atual.dados.matricula!==pessoa.dados.matricula||atual.dados.filial!==pessoa.dados.filial)
+      erro('A matrícula ou a filial da MRH diverge do cadastro do RH. Confira o vínculo no Portal.',422);
+    const cpfs=new Set(item.documentos.map(v=>String(v??'').replace(/[.\s-]/g,'')).filter(v=>/^\d{11}$/.test(v)));
+    if(cpfs.size>1)erro('O Portal retornou CPFs divergentes para esta MRH. Confira o vínculo no Portal.',422);
+    if(!cpfs.size)erro('O Portal não retornou um CPF completo para esta MRH. Confira a permissão da conta ou informe o telefone manualmente.',422);
+    return [...cpfs][0];
+  }
+  erro('MRH não encontrada em Rescisões Encerradas até 90 dias antes ou depois do último dia. Confira o acesso da conta à filial e o status da MRH.',422);
+}
+
 export function consultarTelefone(pessoa){
   return executarPortal({de:pessoa.dia,ate:pessoa.dia},undefined,pessoa);
 }
@@ -163,12 +191,7 @@ async function executarPortal(periodo,launch=opts=>puppeteer.launch(opts),pessoa
     aviso='O Portal interrompeu a consulta de Rescisões Encerradas.';
     const periodoPortal={de:de.replaceAll('-',''),ate:ate.replaceAll('-','')};
     if(!pessoa)return await consultar(frame,periodoPortal,rota);
-    const registros=await consultar(frame,{...periodoPortal,conferir:pessoa.mrh},rota);
-    const item=registros.find(r=>String(r.DS_ID)===pessoa.mrh);
-    const cpf=String(item?.documento||'').replace(/\D/g,'');
-    if(cpf.length!==11||String(item.RA_MAT||item.DS_MAT).trim()!==pessoa.dados.matricula||
-      String(item.RA_FILIAL||item.DS_FILIAL||'').trim()!==pessoa.dados.filial)
-      erro('Não foi possível conferir a MRH no Portal pelo último dia de trabalho. Confira o cadastro e informe o telefone manualmente.',422);
+    const cpf=await localizarDocumento(frame,rota,pessoa);
     aviso='Não foi possível concluir a consulta do G360.';
     return await abrirContato(page,pessoa,cpf);
   }catch(e){
