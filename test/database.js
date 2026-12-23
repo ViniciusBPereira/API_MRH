@@ -24,6 +24,7 @@ export async function setupDatabase(){
   await db.exec(await readFile(new URL('../migrations/022-rh.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../migrations/023-rh-diario.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../migrations/024-rh-geral.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migrations/025-contas.sql',import.meta.url),'utf8'));
   const query=async(sql,params)=>{const result=await db.query(sql,params);return {...result,rowCount:result.affectedRows || result.rows.length};};
   pool.query=query;
   pool.connect=async()=>({query,release(){}});

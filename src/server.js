@@ -13,6 +13,7 @@ validateConfig();
 await invalidarSala();
 await salaWhatsApp.invalidarSala();
 await pool.query('SELECT 1 FROM platform_users LIMIT 1');
+await migrate(pool,{somenteContas:true});
 // Atualiza somente o SSMA já instalado. Os outros módulos não dependem dessa migração.
 try{await migrate(pool,{somenteGerentes:true});}
 catch(e){console.error('[SSMA] Confira a migração 021 com npm run migrate.',e.code||e.name);}
