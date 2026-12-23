@@ -27,21 +27,25 @@ function normalizarNome(valor){
 
 entrevistas.post('/identificar',async(req,res)=>{
   await limitar('rh-geral:'+req.ip,12);
-  const {nome,matricula}=req.body||{};
-  const indisponivel=()=>erro('Não foi possível abrir a entrevista. Confira seu nome completo e matrícula ou peça o QR Code individual ao RH.',404);
-  if(typeof nome!=='string'||nome.length>200||typeof matricula!=='string'||!/^[a-zA-Z0-9]{1,20}$/.test(matricula.trim()))indisponivel();
+  const {nome}=req.body||{};
+  const indisponivel=()=>erro('Não foi possível abrir a entrevista. Confira seu nome completo ou peça o QR Code individual ao RH.',404);
+  if(typeof nome!=='string'||nome.length>200||nome.includes('\0'))indisponivel();
   const completo=normalizarNome(nome);
   if(!completo)indisponivel();
-  const {rows}=await pool.query("SELECT mrh,dados FROM rh_entrevistas WHERE "+elegivel+" AND dados->>'matricula'=$1",[matricula.trim()]);
-  const candidatas=rows.filter(r=>normalizarNome(r.dados.nome)===completo);
-  if(candidatas.length!==1)indisponivel();
-  const {mrh,dados}=candidatas[0];
-  const {rows:[acesso]}=await pool.query(`UPDATE rh_entrevistas SET
-    acesso_geral=CASE WHEN expira_geral>now()+interval '15 minutes' AND acesso_geral IS NOT NULL THEN acesso_geral ELSE $3 END,
+  // A importação já remove espaços extras. Confira a unicidade e emita o acesso
+  // na mesma instrução, sem retornar a lista de candidatos.
+  const {rows:[acesso]}=await pool.query(`WITH candidatas AS (
+    SELECT mrh FROM rh_entrevistas WHERE ${elegivel}
+      AND upper(regexp_replace(normalize(dados->>'nome', NFD),'[\u0300-\u036f]','','g'))=$1
+    LIMIT 2
+  )
+  UPDATE rh_entrevistas SET
+    acesso_geral=CASE WHEN expira_geral>now()+interval '15 minutes' AND acesso_geral IS NOT NULL THEN acesso_geral ELSE $2 END,
     expira_geral=now()+interval '30 minutes'
-    WHERE mrh=$1 AND dados=$2::jsonb AND ${elegivel} RETURNING acesso_geral`,[mrh,JSON.stringify(dados),randomBytes(32).toString('hex')]);
+    WHERE mrh=(SELECT min(mrh) FROM candidatas HAVING count(*)=1) AND ${elegivel}
+    RETURNING acesso_geral,dados`,[completo,randomBytes(32).toString('hex')]);
   if(!acesso)indisponivel();
-  res.json({chave:acesso.acesso_geral,form:formulario(dados)});
+  res.json({chave:acesso.acesso_geral,form:formulario(acesso.dados)});
 });
 
 entrevistas.use(async(req,res,next)=>{

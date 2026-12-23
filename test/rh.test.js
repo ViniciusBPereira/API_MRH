@@ -76,9 +76,9 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   assert.equal(new URL(geral.link).pathname,'/entrevista-desligamento');
   assert.equal(new URL(geral.link).hash,'');
   assert.match(geral.qr,/^data:image\/png;base64,/);
-  const identificar='/entrevista/identificar',pessoa={nome:'  Éxemplo   DA silva ',matricula:'000123'};
+  const identificar='/entrevista/identificar',pessoa={nome:'  Éxemplo   DA silva '};
   const falha=await api(404,identificar,{...pessoa,nome:'Exemplo'});
-  assert.deepEqual(await api(404,identificar,{...pessoa,matricula:'000124'}),falha);
+  assert.deepEqual(await api(404,identificar,{nome:'Exemplo da Silva Jr'}),falha);
   const acesso=await api(200,identificar,pessoa);
   assert.equal(acesso.form.iniciais.funcao,'VIGILANTE');
   assert.doesNotMatch(JSON.stringify(acesso),/000123|RA_CPF|RA_SALARIO|da Silva/);
@@ -99,9 +99,9 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   await api(410,'/entrevista');
   assert.deepEqual(await api(404,identificar,pessoa),falha);
   chave='';
-  await enviar([{...exemplo,DS_ID:9101},{...exemplo,DS_ID:9102}]);
+  await enviar([{...exemplo,DS_ID:9101},{...exemplo,DS_ID:9102,RA_NOME:'ÉXEMPLO DA SILVA',RA_MAT:'000999'}]);
   assert.deepEqual(await api(404,identificar,pessoa),falha);
-  await enviar([{...exemplo,DS_ID:9102,DS_ID_PROCESSO_RESCISAO:13}]);
+  await enviar([{...exemplo,DS_ID:9102,RA_MAT:'000999',DS_ID_PROCESSO_RESCISAO:13}]);
   chave=(await api(200,identificar,pessoa)).chave;
   await db.query("UPDATE rh_entrevistas SET expira_geral=now()-interval '1 minute' WHERE mrh='9101'");
   await api(410,'/entrevista');
