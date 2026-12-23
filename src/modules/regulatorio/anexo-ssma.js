@@ -4,14 +4,19 @@ export async function anexarPdf(page,editor,pdf){
   if(!/^SSMA-\d+-[a-f0-9]{12}\.pdf$/.test(pdf?.nome||'')||
     typeof pdf.base64!=='string'||pdf.base64.length>3500000||!pdf.base64.startsWith('JVBERi0'))
     throw Object.assign(Error('PDF inválido'),{code:'ANEXO_SSMA'});
+  try{await anexarArquivo(page,editor,{...pdf,tipo:'application/pdf'});}
+  catch{throw Object.assign(Error('O Outlook não concluiu o anexo do PDF.'),{code:'ANEXO_SSMA'});}
+}
+
+export async function anexarArquivo(page,editor,arquivo){
   try{
-    await editor.evaluate((corpo,{nome,base64})=>{
+    await editor.evaluate((corpo,{nome,base64,tipo})=>{
       const bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
       const dados=new DataTransfer();
-      dados.items.add(new File([bytes],nome,{type:'application/pdf'}));
+      dados.items.add(new File([bytes],nome,{type:tipo}));
       const entradas=[...document.querySelectorAll('input[type="file"]:not([disabled])')].filter(el=>
         !el.hasAttribute('directory')&&!el.hasAttribute('webkitdirectory')&&
-        (!el.accept||/(pdf|\*\/\*)/i.test(el.accept)));
+        (!el.accept||el.accept.includes('*/*')||el.accept.toLowerCase().includes(nome.split('.').pop())||el.accept.includes(tipo)));
       if(entradas.length===1){
         entradas[0].files=dados.files;
         entradas[0].dispatchEvent(new Event('input',{bubbles:true}));
@@ -25,11 +30,11 @@ export async function anexarPdf(page,editor,pdf){
         const alvo=document.elementFromPoint(opcoes.clientX,opcoes.clientY)||corpo;
         alvo.dispatchEvent(new DragEvent(tipo,opcoes));
       }
-    },pdf);
-    await page.waitForFunction(anexoPronto,{timeout:25000,polling:200},pdf.nome);
+    },arquivo);
+    await page.waitForFunction(anexoPronto,{timeout:25000,polling:200},arquivo.nome);
     await new Promise(resolve=>setTimeout(resolve,600));
-    if(!await page.evaluate(anexoPronto,pdf.nome))throw Error();
-  }catch{throw Object.assign(Error('O Outlook não concluiu o anexo do PDF.'),{code:'ANEXO_SSMA'});}
+    if(!await page.evaluate(anexoPronto,arquivo.nome))throw Error();
+  }catch{throw Object.assign(Error('O Outlook não concluiu o anexo.'),{code:'ANEXO'});}
 }
 
 export function anexoPronto(nome){

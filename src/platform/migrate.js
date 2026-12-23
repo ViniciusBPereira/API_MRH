@@ -26,6 +26,7 @@ const migrations = [
   '024-rh-geral',
   '025-contas',
   '026-rh-contato',
+  '027-asos',
 ];
 
 export async function migrate(pool,{somenteGerentes=false,somenteRH=false,somenteContas=false}={}) {

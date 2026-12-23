@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import puppeteer from 'puppeteer';
+import {setupDatabase} from './database.js';
+import {criarRascunho,escolherSugestao} from '../src/modules/regulatorio/rascunho-outlook.js';
+
+const base64=Buffer.from('PK\x03\x04teste','latin1').toString('base64');
+const item=(gerente,email='')=>({gerente,email,assunto:gerente+' - ASOs',texto:'Olá\nTeste',arquivo:'ASOs - '+gerente+'.xlsx',base64});
+
+test('fila de rascunhos: permissões, situações, parada da sessão e descarte das planilhas',async t=>{
+  process.env.JWT_SECRET='asos-secret-only-for-integration-testing';
+  const db=await setupDatabase();
+  t.after(()=>db.close());
+  const {default:app}=await import('../src/app.js');
+  const {definirCriacaoParaTeste,iniciarFila}=await import('../src/modules/asos/fila.js');
+  t.after(()=>definirCriacaoParaTeste());
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(r=>server.once('listening',r));
+  t.after(()=>new Promise(r=>server.close(r)));
+  async function usuario(features,role='user'){
+    const id=randomUUID(),sessao=randomUUID();
+    await db.query('INSERT INTO platform_users(id,nome,email,senha_hash,ativo,role,permissions) VALUES($1,$2,$3,$4,true,$5,$6)',[id,'Pessoa',id+'@example.test','x',role,features?{asos:features}:{}]);
+    await db.query("INSERT INTO platform_sessions(id,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')",[sessao,id]);
+    return jwt.sign({},process.env.JWT_SECRET,{subject:id,jwtid:sessao,issuer:'qualidade-platform',audience:'qualidade-web'});
+  }
+  const chamar=async(token,method,path,body)=>{
+    const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/asos'+path,{method,headers:{'Content-Type':'application/json',...(token&&{Authorization:'Bearer '+token})},body:body&&JSON.stringify(body)});
+    return {status:r.status,data:await r.json()};
+  };
+  const admin=await usuario(null,'admin'),leitor=await usuario(['view']),operador=await usuario(['view','operar','configurar']),remetente=await usuario(['view','operar','enviar']);
+  assert.equal((await chamar(null,'GET','/lote')).status,401);
+  assert.equal((await chamar(admin,'GET','/lote')).status,403);
+  assert.equal((await chamar(leitor,'POST','/lotes',{rascunhos:[item('Ana')]})).status,403);
+  assert.equal((await chamar(leitor,'PUT','/gerentes',{linhas:[]})).status,403);
+
+  const linhas=[{cr:'100',gerente:'ANA',email:''},{cr:'200',gerente:'BRUNO',email:'bruno@example.test'}];
+  assert.equal((await chamar(operador,'PUT','/gerentes',{linhas})).data.total,2);
+  assert.equal((await chamar(operador,'PUT','/gerentes',{linhas:[...linhas,linhas[0]]})).status,400);
+  assert.deepEqual((await chamar(leitor,'GET','/gerentes')).data,linhas);
+
+  for(const ruim of [{...item('Ana'),base64:'AAAA'},{...item('Ana'),arquivo:'../x.xlsx'},{...item('Ana'),email:'a@b.c, d@e.f'},{...item('Ana'),assunto:'a\nb'}])
+    assert.equal((await chamar(operador,'POST','/lotes',{rascunhos:[ruim]})).status,400);
+
+  const pedidos=[];
+  let sessao=true;
+  definirCriacaoParaTeste(async d=>{
+    pedidos.push(d);
+    if(d.nome==='Ana')return {estado:'rascunho',para:''};
+    if(d.nome==='Bruno')return {estado:'rascunho',para:d.destino};
+    if(d.nome==='Caio')return {estado:'erro',mensagem:'Falhou'};
+    return sessao?{estado:'rascunho',para:'Davi'}:{estado:'parar',mensagem:'Faça login'};
+  });
+  sessao=false;
+  assert.equal((await chamar(operador,'POST','/lotes',{rascunhos:[item('Ana'),item('Bruno','bruno@example.test'),item('Caio'),item('Davi')]})).status,201);
+  await iniciarFila();
+  let {data}=await chamar(leitor,'GET','/lote');
+  assert.deepEqual(data.rascunhos.map(r=>r.estado),['sem_para','pronto','erro','pendente']);
+  assert.deepEqual(data.rascunhos.map(r=>r.tem_arquivo),[false,false,true,true]);
+  assert.equal(data.aviso,'Faça login');
+  assert.equal(pedidos[1].planilha.base64,base64);
+  assert.equal((await chamar(operador,'POST','/lotes',{rascunhos:[item('Ana')]})).status,409);
+
+  sessao=true;
+  await chamar(operador,'POST','/continuar');
+  await iniciarFila();
+  ({data}=await chamar(leitor,'GET','/lote'));
+  assert.equal(data.rascunhos[3].estado,'pronto');
+  assert.equal(data.aviso,null);
+  assert.equal((await chamar(operador,'POST',`/rascunhos/${data.rascunhos[1].id}/repetir`)).status,409);
+  assert.equal((await chamar(operador,'POST',`/rascunhos/${data.rascunhos[2].id}/repetir`)).status,200);
+  await iniciarFila();
+
+  // Reinício do servidor no meio de uma criação: marca para conferência e não repete sozinho.
+  await db.query("UPDATE aso_rascunhos SET estado='criando' WHERE id=$1",[data.rascunhos[2].id]);
+  const antes=pedidos.length;
+  await iniciarFila();
+  assert.equal(pedidos.length,antes);
+  assert.match((await chamar(leitor,'GET','/lote')).data.rascunhos[2].detalhe,/Interrompido/);
+
+  // Envio: exige permissão própria, recusa assunto de teste, não repete sem confirmação e guarda o incerto.
+  const enviar={modo:'enviar',rascunhos:[item('Eva'),item('Igor')]};
+  assert.equal((await chamar(operador,'POST','/lotes',enviar)).status,403);
+  assert.equal((await chamar(remetente,'POST','/lotes',{modo:'enviar',rascunhos:[{...item('Eva'),assunto:'[TESTE - NÃO ENVIAR] Eva'}]})).status,400);
+  definirCriacaoParaTeste(async d=>{pedidos.push(d);return d.nome==='Eva'?{estado:'enviado',para:'eva@example.test'}:{estado:'incerto',para:'igor@example.test'};});
+  assert.equal((await chamar(remetente,'POST','/lotes',enviar)).status,201);
+  await iniciarFila();
+  assert.equal(pedidos.at(-1).modo,'enviar');
+  const envio=(await chamar(leitor,'GET','/lote')).data;
+  assert.deepEqual(envio.rascunhos.map(r=>[r.estado,r.tem_arquivo]),[['enviado',false],['incerto',false]]);
+  assert.equal((await chamar(remetente,'POST',`/rascunhos/${envio.rascunhos[1].id}/repetir`)).status,409);
+  const repetido=await chamar(remetente,'POST','/lotes',enviar);
+  assert.deepEqual([repetido.status,repetido.data.repetidos],[409,['Eva','Igor']]);
+  assert.equal((await chamar(remetente,'POST','/lotes',{...enviar,repetir:true})).status,201);
+  await iniciarFila();
+  const {data:{rascunhos:[eva]}}=await chamar(leitor,'GET','/lote');
+  await db.query("UPDATE aso_rascunhos SET estado='criando' WHERE id=$1",[eva.id]);
+  // Um item preso por reinício não pode impedir uma nova fila.
+  assert.equal((await chamar(remetente,'POST','/lotes',{...enviar,repetir:true})).status,201);
+  await iniciarFila();
+  assert.equal((await db.query('SELECT estado FROM aso_rascunhos WHERE id=$1',[eva.id])).rows[0].estado,'incerto');
+  const {data:{rascunhos:[eva2]}}=await chamar(leitor,'GET','/lote');
+  await db.query("UPDATE aso_rascunhos SET estado='criando' WHERE id=$1",[eva2.id]);
+  await iniciarFila();
+  assert.equal((await chamar(leitor,'GET','/lote')).data.rascunhos[0].estado,'incerto');
+
+  // Busca no SmartVC: só quem pediu recebe as listas, e uma única vez.
+  const {definirBuscaParaTeste,aguardarBusca}=await import('../src/modules/asos/busca.js');
+  t.after(()=>definirBuscaParaTeste());
+  let liberar;
+  definirBuscaParaTeste(avancar=>new Promise(r=>{avancar(2);liberar=r;}));
+  assert.equal((await chamar(leitor,'POST','/smartvc')).status,403);
+  assert.equal((await chamar(operador,'POST','/smartvc')).status,202);
+  assert.equal((await chamar(remetente,'POST','/smartvc')).status,409);
+  assert.deepEqual((await chamar(operador,'GET','/smartvc')).data,{estado:'buscando',etapa:2});
+  const fim=aguardarBusca();
+  liberar({estado:'ok',vencidos:{total:1,base64},aVencer:{total:1,base64}});
+  await fim;
+  assert.deepEqual((await chamar(remetente,'GET','/smartvc')).data,{estado:'livre'});
+  assert.equal((await chamar(operador,'GET','/smartvc')).data.listas.vencidos.total,1);
+  assert.deepEqual((await chamar(operador,'GET','/smartvc')).data,{estado:'livre'});
+  definirBuscaParaTeste(async()=>{throw Error('x');});
+  await chamar(operador,'POST','/smartvc');await aguardarBusca();
+  assert.match((await chamar(operador,'GET','/smartvc')).data.mensagem,/interrompida/);
+});
+
+test('sugestão do Para só é aceita quando há uma única pessoa com o nome',()=>{
+  assert.equal(escolherSugestao('Ana de Souza',['Bruno Lima','ANA SOUZA (São Paulo) ana@x.test']),1);
+  assert.equal(escolherSugestao('José Lima',['Jose Lima','José Lima Filho']),-2);
+  assert.equal(escolherSugestao('Ana Souza',['Ana Lima']),-1);
+});
+
+const executavel=process.env.TEST_OUTLOOK_CHROMIUM;
+test('Chromium local salva o rascunho sem clicar em Enviar e só envia com destinatário comprovado',{skip:!executavel},async()=>{
+  const browser=await puppeteer.launch({headless:true,executablePath:executavel,args:['--no-sandbox']});
+  const remetente='ssma@example.test';
+  try{
+    const page=await browser.newPage();
+    let pessoas=['Ana de Souza ana@example.test'],salva=true,chip='',avisa=true;
+    await page.setRequestInterception(true);
+    page.on('request',r=>{
+      if(new URL(r.url()).origin!=='https://outlook.office.com')return r.abort();
+      const body=r.url().includes('compose')?`<div><button onclick="document.title='Clicou';if(${avisa})retorno.textContent='Mensagem enviada'">Enviar</button><span id="retorno" role="alert"></span><button aria-label="De: ${remetente}">De: ${remetente}</button>
+        <div><span id="chip">${r.url().includes('to=ana')?chip:''}</span><div contenteditable="true" aria-label="Para" id="para" style="min-height:20px"></div></div><div id="lista"></div><input aria-label="Assunto" value="Teste">
+        <div contenteditable="true" aria-label="Corpo da mensagem">Assinatura da conta</div>
+        <input type="file" hidden onchange="arquivo.textContent=this.files[0].name;tipo=this.files[0].type;if(${salva})estado.textContent='Rascunho guardado às 10:00'">
+        <span id="arquivo"></span><span id="estado"></span></div><script>var tipo;const c='${chip}';const p=${JSON.stringify(pessoas)};
+        para.addEventListener('input',()=>{lista.innerHTML='';if(para.innerText.trim())p.forEach(n=>{const o=document.createElement('div');o.setAttribute('role','option');o.textContent=n;
+        o.onclick=()=>{para.dataset.escolhido=n;if(c){para.textContent='';document.getElementById('chip').textContent=c;}lista.innerHTML='';};lista.append(o);});});</script>`:
+        `<main>Caixa</main><button id="O365_MainLink_Me">Conta</button><span id="mectrl_currentAccount_secondary">${remetente}</span>`;
+      r.respond({status:200,contentType:'text/html; charset=utf-8',body});
+    });
+    const dados={remetente,destino:'',nome:'Ana de Souza',assunto:'Teste',texto:'Olá, Ana 🔴\n\nSegue.\n',planilha:{nome:'ASOs - Ana de Souza.xlsx',base64}};
+    const opcoes={intervalo:60};
+    assert.deepEqual(await criarRascunho(page,dados,opcoes),{estado:'rascunho',para:pessoas[0]});
+    assert.equal(await page.$eval('#para',e=>e.dataset.escolhido),pessoas[0]);
+    assert.equal(await page.$eval('#arquivo',e=>e.textContent),dados.planilha.nome);
+    assert.match(await page.evaluate('tipo'),/spreadsheetml/);
+    const corpo=await page.$eval('[aria-label="Corpo da mensagem"]',e=>e.innerText);
+    assert.match(corpo,/^Olá, Ana 🔴\s+Segue\.\s+Assinatura da conta/);
+    assert.notEqual(await page.title(),'Clicou');
+    pessoas=['Ana de Souza','Ana de Souza Lima'];
+    assert.equal((await criarRascunho(page,dados,opcoes)).para,'');
+    assert.equal(await page.$eval('#para',e=>e.innerText.trim()),'');
+    assert.equal((await criarRascunho(page,{...dados,destino:'ana@example.test'},opcoes)).para,'ana@example.test');
+    assert.notEqual(await page.title(),'Clicou');
+    // Envio: só com um destinatário comprovado no campo Para.
+    const envio={...dados,modo:'enviar'};
+    assert.match((await criarRascunho(page,envio,opcoes)).motivo,/único destinatário/);
+    pessoas=['Ana de Souza ana@fora.test'];
+    assert.match((await criarRascunho(page,envio,opcoes)).motivo,/outro domínio/);
+    pessoas=['Ana de Souza ana@example.test'];chip='outra@example.test';
+    assert.match((await criarRascunho(page,envio,opcoes)).motivo,/não confirmou destinatário/);
+    assert.notEqual(await page.title(),'Clicou');
+    chip='ana@example.test';
+    assert.deepEqual(await criarRascunho(page,envio,opcoes),{estado:'enviado',para:'ana@example.test'});
+    assert.equal(await page.title(),'Clicou');
+    avisa=false;
+    assert.equal((await criarRascunho(page,{...envio,destino:'ana@example.test'},{intervalo:60})).estado,'incerto');
+    await assert.rejects(criarRascunho(page,{...dados,planilha:{...dados.planilha,base64:'x'}},opcoes),{code:'ANEXO'});
+  }finally{await browser.close();}
+});

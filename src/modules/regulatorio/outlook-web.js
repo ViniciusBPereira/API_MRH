@@ -12,8 +12,8 @@ const tempoCaixa=25000;
 export const outlookAtivo=()=>process.env.NC_OUTLOOK_WEB==='true';
 const conta='[id^="mectrl_currentAccount"], [data-testid*="current-account" i]';
 const botaoConta='#O365_MainLink_Me, #mectrl_headerPicture, #mectrl_main_trigger, [data-testid*="account-manager" i], [aria-label*="Account manager" i], [title*="Account manager" i], [aria-label*="Gerenciador de contas" i], [title*="Gerenciador de contas" i], [aria-label="Minha conta" i], [aria-label="My account" i]';
-const assuntoCampo='input:is([aria-label="Subject" i],[aria-label="Assunto" i],[placeholder="Add a subject" i],[placeholder="Adicionar um assunto" i])';
-const corpoCampo='[contenteditable="true"]:is([aria-label^="Message body" i],[aria-label^="Corpo da mensagem" i])';
+export const assuntoCampo='input:is([aria-label="Subject" i],[aria-label="Assunto" i],[placeholder="Add a subject" i],[placeholder="Adicionar um assunto" i])';
+export const corpoCampo='[contenteditable="true"]:is([aria-label^="Message body" i],[aria-label^="Corpo da mensagem" i])';
 let ocupado=false;
 let conexao;
 
@@ -312,7 +312,7 @@ export async function verificarCaixa(page,remetente,{mesmaAba=false}={}){
   }
 }
 
-async function abrirEditor(page,{remetente,destino,assunto}){
+export async function abrirEditor(page,{remetente,destino,assunto}){
   await abrirOutlook(page,origem+'/mail/0/');
   let contaConfirmada=false;
   try{await verificarConta(page,remetente);contaConfirmada=true;}catch{validarPagina(page);}
@@ -415,6 +415,20 @@ export function enviarEmailOutlook(destino,assunto,texto,formato={}){
     const result=await outlookCentral(formato.pdf?'enviar-ssma':'enviar',{destino,assunto,texto,pdf:formato.pdf,html:formato.html,trechos:formato.trechos});
     if(result.estado==='erro'&&conexao)atualizar(conexao,'erro',result.mensagem);
     return result.mensagem;
+  });
+}
+
+// Salva em Rascunhos na conta compartilhada. 'parar' indica que nenhum rascunho pode ser criado agora.
+export function criarRascunhoOutlook(dados){
+  return filaEmail(async()=>{
+    if(!compartilhada()){
+      if(process.env.NODE_ENV==='development'&&process.env.ASO_OUTLOOK_LOCAL)
+        return (await import('../../../dev/outlook-local.js')).rascunhoLocal(dados);
+      return {estado:'parar',mensagem:'Os rascunhos exigem o serviço compartilhado do Outlook.'};
+    }
+    if(!outlookAtivo()||!perfilValido())return {estado:'parar',mensagem:'Configure a sessão central do Outlook.'};
+    if(await emPareamento())return {estado:'parar',mensagem:'O Outlook está em pareamento. Feche a sala e continue.'};
+    return outlookCentral('rascunho',dados);
   });
 }
 

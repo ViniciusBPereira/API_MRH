@@ -7,6 +7,8 @@ import {setTimeout as esperar} from 'node:timers/promises';
 import {once} from 'node:events';
 import puppeteer from 'puppeteer';
 import {diagnosticarPara,verificarCaixa,enviarNoNavegador,abrirOutlook} from './regulatorio/outlook-web.js';
+import {criarRascunho} from './regulatorio/rascunho-outlook.js';
+import {exportarSmartVC,urlSmartVC} from './asos/smartvc-navegador.js';
 import {enviarNaPagina} from './igesp/outlook.js';
 
 const perfil='/perfil',socket=perfil+'/.mrh.sock',inicio='https://outlook.office.com/mail/0/';
@@ -15,7 +17,8 @@ if(whatsapp){
   process.env.NC_WHATSAPP_WEB='true';
   process.env.NC_WHATSAPP_WEB_SESSION=perfil;
 }
-let iniciado=false,browser,principal,sala,ocupado=false,encerrando=false;
+let iniciado=false,browser,principal,sala,abaSmartVC,exportando=false,etapaSmartVC=0,ocupado=false,encerrando=false;
+const endereco=/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
 process.umask(0o077);
 const apagar=nome=>rm(perfil+'/'+nome,{force:true});
 async function navegador(){
@@ -43,6 +46,8 @@ async function fecharSala(){
     if(atual.proc.exitCode===null&&!atual.proc.signalCode)atual.proc.kill('SIGKILL');
     await atual.fim;
   }
+  await abaSmartVC?.close().catch(()=>{});
+  abaSmartVC=null;
   await apagar('.nc-pronta');
   await apagar('.nc-ativa');
   sala=null;
@@ -59,6 +64,9 @@ async function acompanhar(){
         if(!whatsapp){
           etapa='iniciar Chromium e obter aba';
           const page=await navegador();
+          // O login do SmartVC usado pelos ASOs fica no mesmo perfil, na segunda aba da sala.
+          abaSmartVC=await browser.newPage().catch(()=>null);
+          await abaSmartVC?.goto(urlSmartVC,{waitUntil:'domcontentloaded',timeout:20000}).catch(()=>{});
           etapa='ativar aba';
           await page.bringToFront();
           await page.goto(inicio,{waitUntil:'domcontentloaded',timeout:20000}).catch(()=>{});
@@ -106,7 +114,7 @@ async function executar(acao,dados){
     }
     throw Error();
   }
-  if(!remetente||!['/enviar','/enviar-ssma','/verificar','/diagnosticar'].includes(acao))throw Error();
+  if(!remetente||!['/enviar','/enviar-ssma','/rascunho','/verificar','/diagnosticar'].includes(acao))throw Error();
   if(sala||await pedido())return {estado:'ocupado',mensagem:'O Outlook está em pareamento.'};
   const ssma=acao==='/enviar-ssma';
   if(ssma&&(!dados.pdf||dados.html))throw Object.assign(Error(),{code:'ANEXO_SSMA'});
@@ -127,7 +135,13 @@ async function executar(acao,dados){
       return {estado:'diagnostico',mensagem:'Diagnóstico concluído. Nenhum envio solicitado.',amostras};
     }finally{await page.close().catch(()=>{});}
   }
-  if(!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(destino)||!assunto||!texto)throw Error();
+  if(acao==='/rascunho'){
+    if((destino&&!endereco.test(destino))||!dados.nome||!assunto||!texto)throw Error();
+    const page=await browser.newPage();
+    try{return await criarRascunho(page,dados);}
+    finally{await page.close().catch(()=>{});}
+  }
+  if(!endereco.test(destino)||!assunto||!texto)throw Error();
   const page=await browser.newPage();
   try{
     const mensagem=dados.html?await enviarNaPagina(page,remetente,dados):
@@ -135,11 +149,34 @@ async function executar(acao,dados){
     return {estado:mensagem==='Outlook confirmou o envio.'?'conectado':'incerto',mensagem};
   }finally{await page.close().catch(()=>{});}
 }
+// Roda em uma aba própria, sem segurar a fila de e-mails.
+async function buscarSmartVC(){
+  if(sala||await pedido())return {estado:'erro',mensagem:'A sala de login está aberta. Finalize o login e tente de novo.'};
+  if(exportando)return {estado:'erro',mensagem:'Já existe uma busca em andamento.'};
+  exportando=true;
+  etapaSmartVC=0;
+  let page;
+  try{
+    await navegador();
+    page=await browser.newPage();
+    return {estado:'ok',...await exportarSmartVC(page,etapa=>{etapaSmartVC=etapa;})};
+  }catch(e){
+    console.error('[smartvc]',e.code||e.name);
+    return {estado:'erro',mensagem:e.code==='LOGIN_SMARTVC'?
+      'O SmartVC pediu login. Em Administração → Outlook, clique em Iniciar login no servidor e entre no SmartVC na segunda aba.':
+      e.code==='SMARTVC'?e.message:'A busca no SmartVC falhou. Tente de novo.'};
+  }finally{exportando=false;await page?.close().catch(()=>{});}
+}
 const server=http.createServer(async(req,res)=>{
   const responder=valor=>res.end(JSON.stringify(valor));
   if(whatsapp&&ocupado&&req.url==='/estado'){req.resume();return responder(estadoWhatsAppWeb(true));}
+  if(!whatsapp&&req.url==='/smartvc-etapa'){req.resume();return responder({etapa:etapaSmartVC});}
+  if(!whatsapp&&req.url==='/smartvc'&&req.method==='POST'&&!encerrando&&!ocupado){
+    req.resume();
+    return responder(await buscarSmartVC());
+  }
   // Aguarda a operação atual, sem repetir a solicitação de envio.
-  if(!whatsapp&&req.url==='/enviar-ssma'&&req.method==='POST'){
+  if(!whatsapp&&['/enviar-ssma','/rascunho'].includes(req.url)&&req.method==='POST'){
     const limite=Date.now()+30000;
     while(ocupado&&!encerrando&&!req.destroyed&&Date.now()<limite)await esperar(200);
     if(req.destroyed)return;
@@ -154,9 +191,14 @@ const server=http.createServer(async(req,res)=>{
   }catch(e){
     console.error('[sessao]',e.code||e.name);
     if(e.code==='COMPOSICAO_INVALIDA'&&e.diagnostico)console.info('[outlook-para]',JSON.stringify(e.diagnostico));
+    const falha=req.url==='/rascunho'?'parar':'erro';
     if(whatsapp)return responder({estado:req.url==='/enviar'?'Sem confirmação':'erro'});
-    if(e.code==='REMETENTE_DIVERGENTE')return responder({estado:'erro',mensagem:'O campo De mostra uma conta diferente da configurada ou mais de um endereço. Confira NC_OUTLOOK_ACCOUNT.'});
-    if(e.code==='REMETENTE_AUSENTE')return responder({estado:'erro',mensagem:'O endereço do remetente não apareceu. No Outlook, abra Novo e-mail → Opções → Mostrar De e confira se o endereço está visível.'});
+    if(req.url==='/rascunho'&&!['REMETENTE_DIVERGENTE','REMETENTE_AUSENTE','LOGIN_MICROSOFT'].includes(e.code))
+      return responder({estado:'erro',mensagem:e.code==='ANEXO'?'O Outlook não confirmou a planilha em anexo. Confira os Rascunhos.':
+        e.code==='RASCUNHO'?'O Outlook não confirmou que salvou o rascunho. Confira os Rascunhos.':
+        'Falha ao preparar o rascunho. Confira os Rascunhos antes de tentar de novo.'});
+    if(e.code==='REMETENTE_DIVERGENTE')return responder({estado:falha,mensagem:'O campo De mostra uma conta diferente da configurada ou mais de um endereço. Confira NC_OUTLOOK_ACCOUNT.'});
+    if(e.code==='REMETENTE_AUSENTE')return responder({estado:falha,mensagem:'O endereço do remetente não apareceu. No Outlook, abra Novo e-mail → Opções → Mostrar De e confira se o endereço está visível.'});
     if(e.code==='COMPOSICAO_INVALIDA')return responder({estado:'bloqueado',mensagem:e.message});
     if(e.code==='ANEXO_SSMA')return responder({estado:'bloqueado',mensagem:'O Outlook não confirmou o anexo PDF. E-mail não enviado.'});
     if(['/enviar','/enviar-ssma'].includes(req.url)&&e.name==='Error'&&!e.code){
@@ -166,7 +208,7 @@ const server=http.createServer(async(req,res)=>{
           'Confira a conta remetente em Novo e-mail → Opções → Mostrar De.':
           'Falha ao preparar a mensagem no Outlook. Confira os rascunhos antes de repetir.'});
     }
-    responder({estado:'erro',mensagem:e.code==='LOGIN_MICROSOFT'?'A Microsoft solicitou login ou MFA. Abra o login no servidor.':
+    responder({estado:falha,mensagem:e.code==='LOGIN_MICROSOFT'?'A Microsoft solicitou login ou MFA. Abra o login no servidor.':
       e.name==='TimeoutError'?'O Outlook demorou para responder. Verifique a sessão.':
       'Não foi possível confirmar o Outlook ou o remetente. Verifique a conta no navegador do servidor.'});
   }finally{ocupado=false;}

@@ -1,3 +1,4 @@
+import {asos,limparArquivosAsos} from './modules/asos/routes.js';
 import {rh,entrevistas} from './modules/rh/routes.js';
 import {publico,ssma} from './modules/seguranca/routes.js';
 import { igesp } from './modules/igesp/routes.js';
@@ -38,6 +39,7 @@ app.use('/api/entrevista',entrevistas);
 app.use('/api',router);
 app.use('/api/rh',rh);
 app.use('/api/seguranca',ssma);
+app.use('/api/asos',asos);
 app.use('/api/regulatorio/igesp',igesp);
 app.use('/api/regulatorio',regulatorios);
 app.use('/api/automations',automations);
@@ -74,6 +76,6 @@ app.use((err,_req,res,_next)=>{
   console.error('[API]',err.code || err.name);
   res.status(500).json({mensagem:'Não foi possível concluir a operação. Tente novamente.'});
 });
-const maintenance=setInterval(()=>Promise.allSettled([cleanupReviews(),expirePreviews()]).then(results=>{if(results.some(r=>r.status==='rejected'))console.error('[automations] Manutenção temporária pendente.');}),60000);
+const maintenance=setInterval(()=>Promise.allSettled([cleanupReviews(),expirePreviews(),limparArquivosAsos()]).then(results=>{if(results.some(r=>r.status==='rejected'))console.error('[automations] Manutenção temporária pendente.');}),60000);
 maintenance.unref();
 export default app;

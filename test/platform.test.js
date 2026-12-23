@@ -35,7 +35,7 @@ test('registration cannot self-approve or become admin',async()=>{
 test('central login starts a revocable session and returns no hash',async()=>{
   await db.query("UPDATE platform_users SET ativo=true,role='admin' WHERE id=$1",[adminId]);
   const result=await request('/auth/login',{method:'POST',body:credentials});assert.equal(result.status,200);assert.ok(result.data.token);assert.equal(result.data.usuario.senha_hash,undefined);adminToken=result.data.token;
-  const me=await request('/auth/me',{token:adminToken});assert.equal(me.data.usuario.role,'admin');assert.deepEqual(me.data.applications.map(app=>app.id).sort(),['automacoes','eventos','radar360','regulatorio','rh','rondas','seguranca']);
+  const me=await request('/auth/me',{token:adminToken});assert.equal(me.data.usuario.role,'admin');assert.deepEqual(me.data.applications.map(app=>app.id).sort(),['asos','automacoes','eventos','radar360','regulatorio','rh','rondas','seguranca']);
 });
 test('login persistente dura 30 dias, respeita logout e mantém a opção curta',async()=>{
   for(const [lembrar,horas] of [[true,720],[false,8]]){
