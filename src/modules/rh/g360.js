@@ -174,27 +174,80 @@ export async function abrirContato(page,pessoa,cpf,log=()=>{}){
   if(!busca)erro(menu?'Campo Candidato/Colaborador não encontrado no Portal.':'A opção de busca não apareceu no menu e o endereço direto não exibiu o formulário da lupa.',502);
   log('campo localizado');
   await pesquisar(busca,cpf,nome,log);
-  const perfil=await localizar(browser,f=>/^\/g360_ddd(?:\/|$)/i.test(new URL(f.url()).pathname)&&f.evaluate(async cpf=>{
-    const texto=document.body?.innerText||'';
-    if(![...texto.matchAll(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g)].some(m=>m[0].replace(/\D/g,'')===cpf))return false;
-    const b=[...document.querySelectorAll('button,a,span,input,div')].reverse().find(e=>e.getClientRects().length&&/^consultar contato$/i.test((e.innerText||e.value||'').trim()));
-    if(!b)return false;
-    b.click();return true;
-  },cpf));
+  const perfil=await localizar(browser,f=>/^\/g360_ddd(?:\/|$)/i.test(new URL(f.url()).pathname)&&
+    f.evaluate(estadoContato,cpf).then(s=>s.confirmado&&s.pronto));
   if(!perfil)erro('Não foi possível confirmar o perfil G360 e o botão Consultar Contato.',422);
-  log('perfil confirmado e contato solicitado');
-  for(let i=0;i<30;i++){
-    await aguardar(400);
-    if(!perfil.url().startsWith(origem+'/'))break;
-    const numeros=await perfil.evaluate(cpf=>{
-      if(![...document.body.innerText.matchAll(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g)].some(m=>m[0].replace(/\D/g,'')===cpf))return [];
-      const blocos=[...document.querySelectorAll('[role=dialog],.x-window,.modal,header,aside,[class*=contato],a[href^="tel:"]')].filter(e=>e.getClientRects().length);
-      const linhas=document.body.innerText.split('\n').filter(l=>/telefone|whatsapp|celular|\(\d{2}\)\s*9?\d{4}/i.test(l));
-      const texto=[...blocos.map(b=>b.innerText),...linhas].join('\n');
-      return [...texto.matchAll(/(?:^|[^\d.])((?:\+?55[ -]?)?\(?[1-9]{2}\)?[ -]?(?:9[ ]?\d{4}|[2-5]\d{3})[ -]?\d{4})(?!\d)/gm)]
-        .map(m=>m[1]).filter(n=>n.replace(/\D/g,'')!==cpf);
-    },cpf);
-    if(numeros.length)return numeros;
+  log('perfil confirmado');
+  return consultarContato(perfil,cpf,log);
+}
+
+// Executada no perfil. Ler somente o conteúdo exibido pelo Portal.
+function estadoContato(cpf,obterBotao=false){
+  const texto=document.body?.innerText||'';
+  if(![...texto.matchAll(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g)].some(m=>m[0].replace(/\D/g,'')===cpf))
+    return {confirmado:false};
+  const visivel=e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).opacity!=='0';
+  const elementos=s=>[...document.querySelectorAll(s)].filter(visivel);
+  const botao=elementos('button,a,span,input,div').reverse().find(e=>/^consultar\s+contato$/i.test((e.innerText||e.value||'').trim()));
+  const ocupado=document.readyState!=='complete'||elementos('.x-mask,.x-mask-msg,.x-loading-mask,[aria-busy=true]').length>0;
+  const modal=elementos('[role=dialog],.x-window,.modal').length>0;
+  const negado=/acesso negado|sem permiss[aã]o|n[aã]o (?:possui|tem) permiss[aã]o|limite de consultas/i.test(texto);
+  const blocos=elementos('[role=dialog],.x-window,.modal,header,aside,[class*=contato i],a[href^="tel:"]');
+  const linhas=texto.split('\n').filter(l=>/telefone|whatsapp|celular|\(\d{2}\)\s*9?\d{4}|^\s*(?:\+?55[ -]?)?[1-9]{2}[ -]?9[ ]?\d{4}[ -]?\d{4}\s*$/i.test(l));
+  const conteudo=[...blocos.map(b=>b.innerText),...linhas].join('\n').replace(/\u00a0/g,' ');
+  const numeros=[...conteudo.matchAll(/(?:^|[^\d.])((?:\+?55[ -]?)?\(?[1-9]{2}\)?[ -]?(?:9[ ]?\d{4}|[2-5]\d{3})[ -]?\d{4})(?!\d)/gm)]
+    .map(m=>m[1]).filter(n=>n.replace(/\D/g,'')!==cpf);
+  const ativo=botao&&!botao.closest(':disabled,[aria-disabled=true],.x-item-disabled,.x-btn-disabled');
+  if(obterBotao)return ativo&&!ocupado&&!modal&&!negado&&!numeros.length?botao:null;
+  return {confirmado:true,pronto:!!botao||!!numeros.length||negado,ocupado,modal,negado,ativo:!!ativo,numeros};
+}
+
+export async function consultarContato(perfil,cpf,log){
+  const pagina=perfil.page();
+  await pagina.bringToFront();
+  const pendentes=new Set();
+  let cliques=0,ultimo=0,recusado=false,estado;
+  const inicio=req=>{
+    if(req.frame()===perfil&&['fetch','xhr'].includes(req.resourceType())&&req.url().startsWith(origem+'/'))pendentes.add(req);
+  };
+  const fim=req=>{
+    if(!pendentes.delete(req))return;
+    const status=req.response()?.status();
+    if([401,403,429].includes(status))recusado=true;
+    log('contato HTTP='+(status||'falha'));
+  };
+  pagina.on('request',inicio).on('requestfinished',fim).on('requestfailed',fim);
+  try{
+    for(let i=0;i<40;i++){
+      await aguardar(400);
+      if(!perfil.url().startsWith(origem+'/'))break;
+      estado=await perfil.evaluate(estadoContato,cpf);
+      if(!estado.confirmado)erro('O perfil mudou durante a consulta do contato. Confira o cadastro.',422);
+      if(recusado||estado.negado)erro('O G360 recusou a consulta. Confira a permissão da conta e o limite de consultas.',422);
+      if(estado.numeros.length){
+        log('telefone visivel cliques='+cliques);
+        return estado.numeros;
+      }
+      if(cliques>=2||Date.now()-ultimo<3200||pendentes.size||estado.ocupado||estado.modal||!estado.ativo)continue;
+      const alvo=await perfil.evaluateHandle(estadoContato,cpf,true);
+      try{
+        const botao=alvo.asElement();
+        if(!botao)continue;
+        await botao.scrollIntoView();
+        if(!await botao.evaluate(b=>{
+          const r=b.getBoundingClientRect();
+          return b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+        }))continue;
+        await botao.click({delay:70});
+        ultimo=Date.now();
+        log('consultar contato clique='+(++cliques));
+      }finally{await alvo.dispose().catch(()=>{});}
+    }
+    log('sem telefone cliques='+cliques+' pendentes='+pendentes.size+' modal='+!!estado?.modal+' ocupado='+!!estado?.ocupado);
+    if(estado?.modal)erro('O G360 abriu uma janela que exige conferência manual.',422);
+    if(!cliques)erro('O botão Consultar Contato permaneceu bloqueado no G360.',422);
+    erro('O G360 não exibiu telefone após '+cliques+' clique(s). Confira a permissão ou informe o número manualmente.',422);
+  }finally{
+    pagina.off('request',inicio).off('requestfinished',fim).off('requestfailed',fim);
   }
-  erro('O G360 não exibiu telefone após Consultar Contato. Confira a permissão ou informe o número manualmente.',422);
 }

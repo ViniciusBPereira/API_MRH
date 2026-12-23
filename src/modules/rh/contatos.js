@@ -8,7 +8,7 @@ export function numero(valor){
   if(n.length>=12&&n.startsWith('55'))n=n.slice(2);
   return /^[1-9]{2}(?:9\d{8}|[2-5]\d{7})$/.test(n)?'55'+n:null;
 }
-const versao='G360-D1';
+const versao='G360-D2';
 export function rotasContato(rh,pool,operar){
   console.info('[RH-G360]',versao,'rotas carregadas');
   const hoje="(now() AT TIME ZONE 'America/Sao_Paulo')::date";

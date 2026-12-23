@@ -1,7 +1,7 @@
 import {rotasContato} from '../src/modules/rh/contatos.js';
 import puppeteer from 'puppeteer';
 import assert from 'node:assert/strict';
-import {abrirContato,identificarLupa} from '../src/modules/rh/g360.js';
+import {abrirContato,identificarLupa,consultarContato} from '../src/modules/rh/g360.js';
 import test from 'node:test';
 for(const estado of ['fechado','parcial','aberto','duplo','direto'])test('RH • menu '+estado+', homônimos, lupa e telefone G360',{skip:!process.env.TEST_RH_CHROMIUM},async()=>{
 const browser=await puppeteer.launch({headless:true,executablePath:process.env.TEST_RH_CHROMIUM,args:['--disable-background-networking']});
@@ -74,8 +74,34 @@ test('RH • erro do painel correlaciona diagnóstico sem registrar a MRH',async
   rotasContato({get(){},put(){},post(path,_,fn){if(path.endsWith('/g360'))rota=fn;}},
     {query:async()=>({rows:[]})},()=>{});
   await assert.rejects(rota({params:{mrh:'registro-privado'}},{}),e=>{
-    const id=e.message.match(/G360-D1 ([a-f0-9]{8})/i)?.[1];
+    const id=e.message.match(/G360-D2 ([a-f0-9]{8})/i)?.[1];
     return e.statusRh===404&&!!id&&logs.some(l=>l.includes('id='+id)&&l.includes('falha status=404'));
   });
   assert.doesNotMatch(logs.join(' '),/registro-privado/);
+});
+
+test('RH • contato G360 repete só o clique ignorado e respeita bloqueio e carregamento',{skip:!process.env.TEST_RH_CHROMIUM},async()=>{
+  const browser=await puppeteer.launch({headless:true,executablePath:process.env.TEST_RH_CHROMIUM,args:['--disable-background-networking']});
+  try{
+    const p=await browser.newPage();
+    await p.setRequestInterception(true);
+    p.on('request',req=>{
+      if(req.url().endsWith('/consulta'))return setTimeout(()=>req.respond({status:200,body:'ok'}),3800);
+      return req.respond({status:200,contentType:'text/html',body:'<body></body>'});
+    });
+    await p.goto('https://portal.gpssa.com.br/g360_ddd/');
+    const executar=async evento=>{
+      await p.setContent('<p>CPF 000.000.000-00</p><div id="fone">********</div><button onclick="if(event.isTrusted){this.value++;'+evento+'}" value="0"><span>Consultar Contato</span></button>');
+      return consultarContato(p.mainFrame(),'00000000000',()=>{});
+    };
+    const cliques=()=>p.$eval('button',b=>Number(b.value));
+    assert.deepEqual(await executar("if(this.value==2)fone.innerText='11900000000'"),['11900000000']);
+    assert.equal(await cliques(),2);
+    assert.deepEqual(await executar("fetch('/consulta').then(()=>fone.innerText='11900000000')"),['11900000000']);
+    assert.equal(await cliques(),1);
+    await assert.rejects(executar("fone.innerText='Acesso negado'"),/recusou/);
+    assert.equal(await cliques(),1);
+    await assert.rejects(executar("document.querySelector('p').innerText='CPF 111.111.111-11'"),/perfil mudou/);
+    assert.equal(await cliques(),1);
+  }finally{await browser.close();}
 });
