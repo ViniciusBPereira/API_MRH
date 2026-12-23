@@ -45,6 +45,8 @@ export async function importar(pool,lista,usuario,origem,diaAgenda=null){
       SELECT mrh,dados,ultimo,bloqueada FROM jsonb_to_recordset($1::jsonb) AS i(mrh text,dados jsonb,ultimo date,bloqueada boolean)
       ON CONFLICT(mrh) DO UPDATE SET dados=CASE WHEN rh_entrevistas.respondido IS NULL THEN excluded.dados ELSE rh_entrevistas.dados END,
         ultimo_dia=excluded.ultimo_dia,bloqueada=excluded.bloqueada,atualizado=now(),
+        acesso_geral=CASE WHEN excluded.bloqueada OR excluded.dados IS DISTINCT FROM rh_entrevistas.dados
+          OR excluded.ultimo_dia<>rh_entrevistas.ultimo_dia THEN NULL ELSE rh_entrevistas.acesso_geral END,
         convite=CASE WHEN excluded.bloqueada OR excluded.ultimo_dia>(now() AT TIME ZONE 'America/Sao_Paulo')::date
           THEN NULL ELSE rh_entrevistas.convite END`,[JSON.stringify(base)]);
     const bloqueadas=base.filter(r=>r.bloqueada).length;

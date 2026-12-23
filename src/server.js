@@ -21,7 +21,7 @@ try{
   await migrate(pool,{somenteRH:true});
   pararRH=iniciarAgendaRH(pool);
 }
-catch(e){console.error('[RH] Confira as migrações 022 e 023 com npm run migrate.',e.code||e.name);}
+catch(e){console.error('[RH] Confira as migrações 022, 023 e 024 com npm run migrate.',e.code||e.name);}
 const server=app.listen(Number(process.env.PORT || 3000),()=>console.log('API da plataforma iniciada.'));
 iniciarWhatsAppWeb();
 const pararSSMA=iniciarSSMA();
