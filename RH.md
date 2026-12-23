@@ -41,3 +41,7 @@ Em Acompanhamento → Contato, a permissão Operar permite registrar o resultado
 Abrir WhatsApp e registrar tentativa abre wa.me e salva a tentativa de hoje com o operador. O RH escreve e envia a mensagem. A abertura não comprova envio, leitura nem sucesso. Depois, marque Sim ou Não e a data do contato para registrar o resultado. O painel mostra o registro mais recente por data e desempata pela ordem de lançamento. A sincronização preserva o histórico e o telefone.
 
 Para homologação, testar uma MRH autorizada no ambiente implantado e conferir o telefone antes de salvar. A validação local do G360 foi feita com um Portal simulado. Não registrar dados pessoais nos logs.
+
+Diagnóstico do G360 no Dokploy
+
+Em Backend → Logs, procure [RH-G360] G360-D1 rotas carregadas após o deploy. A cada consulta, filtre pelo id de oito caracteres exibido no fim da mensagem de erro. A duração ms é acumulada desde o início da requisição. HTTP é o status do POST da pesquisa. resposta=grade indica retorno com o CPF procurado. grade=confirmada indica uma linha compatível com uma única ação identificada. Os contadores medem elementos visíveis no frame, incluindo layout e cabeçalhos. POST_nao_observado significa que o robô não observou resposta da rota esperada. Se reaparecer o erro antigo sem código, confira a versão das réplicas e o destino da API. Para diagnóstico compartilhe somente as linhas [RH-G360] da tentativa, sem cookies ou dados pessoais.

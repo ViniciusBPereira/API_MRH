@@ -42,7 +42,7 @@ export function identificarLupa(cpf,nome){
   return unicos.length===1?{elemento:unicos[0]}:{erro:'lupa'};
 }
 
-async function pesquisar(busca,cpf,nome){
+async function pesquisar(busca,cpf,nome,log){
   const pagina=busca.page();
   await pagina.keyboard.type(cpf,{delay:25});
   const botao=await busca.evaluateHandle(cpf=>{
@@ -56,13 +56,15 @@ async function pesquisar(busca,cpf,nome){
     const url=new URL(res.url());
     if(url.origin!==origem||!/^\/PTC_DDD\/Usuarios\/BuscarUsuariosPorNomeCpf\/?$/i.test(url.pathname)||
       res.request().frame()!==busca||res.request().method()!=='POST')return;
+    log('pesquisa HTTP='+res.status());
     if(!res.ok()){retorno='recusada';return;}
     try{
       const json=await res.json();
       const lista=json?.data?.data??json?.data;
       if(Array.isArray(lista))retorno=!lista.length?'ausente':
         lista.some(r=>String(r?.cpf??'').replace(/\D/g,'')===cpf)?'grade':'cpf';
-    }catch{ /* Se o formato mudar, conferir os dados da grade. */ }
+      log('resposta='+(retorno||'formato_desconhecido'));
+    }catch{log('resposta ilegivel');}
   };
   const mensagens={
     vazio:'A grade do Portal não exibiu resultados após Pesquisar.',
@@ -77,16 +79,23 @@ async function pesquisar(busca,cpf,nome){
   pagina.on('response',observar);
   let motivo='vazio';
   try{
+    log('clicando pesquisar');
     await botao.asElement().click();
     for(let i=0;i<30;i++){
       await aguardar(400);
       if(['recusada','ausente','cpf'].includes(retorno))erro(mensagens[retorno],422);
       const resultado=await busca.evaluateHandle(identificarLupa,cpf,nome);
       try{
+        const anterior=motivo;
         motivo=await resultado.evaluate(r=>r.erro);
+        if(!i||anterior!==motivo||i===29){
+          const contagens=await busca.evaluate(()=>['tr,[role=row],.x-grid-item','td,[role=gridcell],.x-grid-cell','.x-action-col-icon,.x-grid-command,.icon-magnifier']
+            .map(s=>[...document.querySelectorAll(s)].filter(e=>e.getClientRects().length).length));
+          log('grade='+(motivo||'confirmada')+' linhas='+contagens[0]+' celulas='+contagens[1]+' icones='+contagens[2]);
+        }
         if(motivo)continue;
         const acao=await resultado.getProperty('elemento');
-        try{await acao.asElement().click();return;}
+        try{await acao.asElement().click();log('lupa clicada');return;}
         finally{await acao.dispose().catch(()=>{});}
       }finally{await resultado.dispose().catch(()=>{});}
     }
@@ -94,11 +103,12 @@ async function pesquisar(busca,cpf,nome){
     pagina.off('response',observar);
     await botao.dispose().catch(()=>{});
   }
+  log('fim da busca retorno='+(retorno||'POST_nao_observado')+' grade='+motivo);
   erro(mensagens[motivo==='vazio'&&retorno?retorno:motivo],422);
 }
 
 // Consulta sob demanda, em um Chromium exclusivo, usando os controles do Portal.
-export async function abrirContato(page,pessoa,cpf){
+export async function abrirContato(page,pessoa,cpf,log=()=>{}){
   const browser=page.browser();
   const nome=pessoa.dados.nome;
   // A árvore do Ext JS pode carregar cada nível sob demanda, inclusive em outro frame.
@@ -142,6 +152,7 @@ export async function abrirContato(page,pessoa,cpf){
       }finally{await elemento.dispose();}
     }finally{await alvo.dispose();}
   });
+  log(menu?'menu localizado':'menu ausente nivel='+nivel);
   if(!menu){
     const faltou=['Gestão de Pessoas','Gestão de Pessoas → 4. Documentos e Contratos','4. Documentos e Contratos → 4.1 Buscar Usuário por Nome ou CPF'];
     // O Portal pode servir a tela por GET na mesma rota da pesquisa por POST.
@@ -161,7 +172,8 @@ export async function abrirContato(page,pessoa,cpf){
     return document.activeElement===input;
   }));
   if(!busca)erro(menu?'Campo Candidato/Colaborador não encontrado no Portal.':'A opção de busca não apareceu no menu e o endereço direto não exibiu o formulário da lupa.',502);
-  await pesquisar(busca,cpf,nome);
+  log('campo localizado');
+  await pesquisar(busca,cpf,nome,log);
   const perfil=await localizar(browser,f=>/^\/g360_ddd(?:\/|$)/i.test(new URL(f.url()).pathname)&&f.evaluate(async cpf=>{
     const texto=document.body?.innerText||'';
     if(![...texto.matchAll(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g)].some(m=>m[0].replace(/\D/g,'')===cpf))return false;
@@ -170,6 +182,7 @@ export async function abrirContato(page,pessoa,cpf){
     b.click();return true;
   },cpf));
   if(!perfil)erro('Não foi possível confirmar o perfil G360 e o botão Consultar Contato.',422);
+  log('perfil confirmado e contato solicitado');
   for(let i=0;i<30;i++){
     await aguardar(400);
     if(!perfil.url().startsWith(origem+'/'))break;

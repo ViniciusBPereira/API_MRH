@@ -1,3 +1,4 @@
+import {rotasContato} from '../src/modules/rh/contatos.js';
 import puppeteer from 'puppeteer';
 import assert from 'node:assert/strict';
 import {abrirContato,identificarLupa} from '../src/modules/rh/g360.js';
@@ -33,7 +34,12 @@ try{
   return req.respond({status:404,body:''});
  });
  await p.goto('https://portal.gpssa.com.br/GPS/Home');
- const telefones=await abrirContato(p,{dados:{nome:'EXEMPLO LOCAL'}},'00000000000');
+ const logs=[];
+ const telefones=await abrirContato(p,{dados:{nome:'EXEMPLO LOCAL'}},'00000000000',msg=>logs.push(msg));
+ assert.ok(logs.includes('pesquisa HTTP=200'));
+ assert.ok(logs.includes('lupa clicada'));
+ assert.ok(logs.some(l=>l.startsWith('grade=confirmada')));
+ assert.doesNotMatch(logs.join(' '),/EXEMPLO|00000000000|90000-0000|ficticio|https:/);
  assert.deepEqual([...new Set(telefones)],['(11) 90000-0000']);
 
 }finally{await browser.close();}
@@ -59,4 +65,17 @@ test('RH • grade Ext JS, nome cortado, divergência e ausência de lupa',{skip
     assert.equal(await avaliar(linha.replace('icon-magnifier','sem-acao')),'lupa');
     assert.equal(await avaliar('<div></div>'),'vazio');
   }finally{await browser.close();}
+});
+
+test('RH • erro do painel correlaciona diagnóstico sem registrar a MRH',async t=>{
+  const logs=[];
+  t.mock.method(console,'info',(...args)=>logs.push(args.join(' ')));
+  let rota;
+  rotasContato({get(){},put(){},post(path,_,fn){if(path.endsWith('/g360'))rota=fn;}},
+    {query:async()=>({rows:[]})},()=>{});
+  await assert.rejects(rota({params:{mrh:'registro-privado'}},{}),e=>{
+    const id=e.message.match(/G360-D1 ([a-f0-9]{8})/i)?.[1];
+    return e.statusRh===404&&!!id&&logs.some(l=>l.includes('id='+id)&&l.includes('falha status=404'));
+  });
+  assert.doesNotMatch(logs.join(' '),/registro-privado/);
 });

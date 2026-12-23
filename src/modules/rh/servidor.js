@@ -154,11 +154,11 @@ export async function localizarDocumento(frame,rota,pessoa){
   erro('MRH não encontrada em Rescisões Encerradas até 90 dias antes ou depois do último dia. Confira o acesso da conta à filial e o status da MRH.',422);
 }
 
-export function consultarTelefone(pessoa){
-  return executarPortal({de:pessoa.dia,ate:pessoa.dia},undefined,pessoa);
+export function consultarTelefone(pessoa,log){
+  return executarPortal({de:pessoa.dia,ate:pessoa.dia},undefined,pessoa,log);
 }
 
-async function executarPortal(periodo,launch=opts=>puppeteer.launch(opts),pessoa){
+async function executarPortal(periodo,launch=opts=>puppeteer.launch(opts),pessoa,log=()=>{}){
   const de=dia(periodo?.de),ate=dia(periodo?.ate);
   if(!de||!ate||de>ate)erro('Confira o período da sincronização.');
   const {RH_PORTAL_USUARIO:usuario,RH_PORTAL_SENHA:senha}=process.env;
@@ -169,6 +169,7 @@ async function executarPortal(periodo,launch=opts=>puppeteer.launch(opts),pessoa
   let browser,timer,expirou=false;
   let aviso='Não foi possível abrir o Portal GPS no servidor. Confira o Chromium e o acesso à rede.';
   try{
+    if(pessoa)log('chromium');
     browser=await launch({headless:true,executablePath:process.env.RH_CHROMIUM||'/usr/bin/chromium',
       args:['--no-sandbox','--disable-dev-shm-usage'],timeout:15000,
       env:{PATH:process.env.PATH,HOME:process.env.HOME||'/tmp',LANG:'pt_BR.UTF-8'}});
@@ -187,13 +188,16 @@ async function executarPortal(periodo,launch=opts=>puppeteer.launch(opts),pessoa
       !/\/Login\.aspx/i.test(location.pathname)&&!document.querySelector('#txtPassword-inputEl'),{timeout:30000});
     aviso='O Portal não terminou de abrir o painel após o login.';
     await page.waitForFunction(()=>document.readyState==='complete'&&document.body?.childElementCount>0,{timeout:20000});
+    if(pessoa)log('login concluido');
     const {frame,rota}=await abrirModulo(page);
     aviso='O Portal interrompeu a consulta de Rescisões Encerradas.';
     const periodoPortal={de:de.replaceAll('-',''),ate:ate.replaceAll('-','')};
     if(!pessoa)return await consultar(frame,periodoPortal,rota);
+    log('conferindo vinculo');
     const cpf=await localizarDocumento(frame,rota,pessoa);
     aviso='Não foi possível concluir a consulta do G360.';
-    return await abrirContato(page,pessoa,cpf);
+    log('vinculo conferido');
+    return await abrirContato(page,pessoa,cpf,log);
   }catch(e){
     if(expirou)erro('O Portal excedeu dois minutos. Selecione um período menor.',504);
     if(e.statusRh)throw e;

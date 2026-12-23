@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {dia,erro} from './portal.js';
 import {consultarTelefone} from './servidor.js';
 
@@ -7,7 +8,9 @@ export function numero(valor){
   if(n.length>=12&&n.startsWith('55'))n=n.slice(2);
   return /^[1-9]{2}(?:9\d{8}|[2-5]\d{7})$/.test(n)?'55'+n:null;
 }
+const versao='G360-D1';
 export function rotasContato(rh,pool,operar){
+  console.info('[RH-G360]',versao,'rotas carregadas');
   const hoje="(now() AT TIME ZONE 'America/Sao_Paulo')::date";
   async function obter(id){
     const {rows:[r]}=await pool.query('SELECT mrh,dados,telefone,ultimo_dia::text AS dia FROM rh_entrevistas WHERE mrh=$1 AND NOT bloqueada',[id]);
@@ -21,10 +24,21 @@ export function rotasContato(rh,pool,operar){
     res.json({telefone,historico:rows});
   });
   rh.post('/:mrh/g360',operar,async(req,res)=>{
-    const r=await obter(req.params.mrh);
-    const telefones=[...new Set((await consultarTelefone(r)).map(numero).filter(Boolean))];
-    if(!telefones.length)erro('O G360 não apresentou um telefone brasileiro válido. Confira o cadastro no Portal.',422);
-    res.json({telefones});
+    const id=randomUUID().slice(0,8);
+    const inicio=Date.now();
+    const log=etapa=>console.info('[RH-G360]',versao,'id='+id,'ms='+(Date.now()-inicio),etapa);
+    log('inicio');
+    try{
+      const r=await obter(req.params.mrh);
+      const telefones=[...new Set((await consultarTelefone(r,log)).map(numero).filter(Boolean))];
+      if(!telefones.length)erro('O G360 não apresentou um telefone brasileiro válido. Confira o cadastro no Portal.',422);
+      log('concluido');
+      res.json({telefones});
+    }catch(e){
+      log('falha status='+(e.statusRh||500));
+      if(e.statusRh)erro(e.message+' ['+versao+' '+id+']',e.statusRh);
+      throw e;
+    }
   });
   rh.put('/:mrh/telefone',operar,async(req,res)=>{
     const telefone=req.body?.telefone===''?null:numero(req.body?.telefone);
