@@ -1,5 +1,5 @@
 import {Router} from 'express';
-import {randomBytes} from 'node:crypto';
+import {createHmac,randomBytes} from 'node:crypto';
 import QRCode from 'qrcode';
 import pool from '../../config/db.js';
 import {permit} from '../../platform/auth.js';
@@ -32,18 +32,26 @@ entrevistas.post('/identificar',async(req,res)=>{
   if(typeof nome!=='string'||nome.length>200||nome.includes('\0'))indisponivel();
   const completo=normalizarNome(nome);
   if(!completo)indisponivel();
-  // A importação já remove espaços extras. Confira a unicidade e emita o acesso
-  // na mesma instrução, sem retornar a lista de candidatos.
-  const {rows:[acesso]}=await pool.query(`WITH candidatas AS (
-    SELECT mrh FROM rh_entrevistas WHERE ${elegivel}
-      AND upper(regexp_replace(normalize(dados->>'nome', NFD),'[\u0300-\u036f]','','g'))=$1
-    LIMIT 2
-  )
-  UPDATE rh_entrevistas SET
-    acesso_geral=CASE WHEN expira_geral>now()+interval '15 minutes' AND acesso_geral IS NOT NULL THEN acesso_geral ELSE $2 END,
+  // A busca é exata. Uma seleção anterior nunca deve abrir outro vínculo.
+  const {escolha}=req.body;
+  const {rows}=await pool.query(`SELECT mrh,dados FROM rh_entrevistas WHERE ${elegivel}
+    AND upper(regexp_replace(normalize(dados->>'nome', NFD),'[\u0300-\u036f]','','g'))=$1
+    ORDER BY ultimo_dia DESC,mrh DESC`,[completo]);
+  if(!rows.length)indisponivel();
+  const opcoes=rows.map(({mrh,dados:{nome,matricula,cr,funcao}})=>({
+    nome,matricula,cr,funcao:funcao||'',
+    escolha:createHmac('sha256',process.env.JWT_SECRET)
+      .update(JSON.stringify(['rh-selecao',mrh,nome,matricula,cr,funcao])).digest('hex')
+  }));
+  if(escolha===undefined&&rows.length>1)return res.json({opcoes});
+  const indice=escolha===undefined?0:opcoes.findIndex(o=>o.escolha===escolha);
+  if(indice<0)indisponivel();
+  const {mrh,dados}=rows[indice];
+  const {rows:[acesso]}=await pool.query(`UPDATE rh_entrevistas SET
+    acesso_geral=CASE WHEN expira_geral>now()+interval '15 minutes' AND acesso_geral IS NOT NULL THEN acesso_geral ELSE $3 END,
     expira_geral=now()+interval '30 minutes'
-    WHERE mrh=(SELECT min(mrh) FROM candidatas HAVING count(*)=1) AND ${elegivel}
-    RETURNING acesso_geral,dados`,[completo,randomBytes(32).toString('hex')]);
+    WHERE mrh=$1 AND dados=$2::jsonb AND ${elegivel}
+    RETURNING acesso_geral,dados`,[mrh,JSON.stringify(dados),randomBytes(32).toString('hex')]);
   if(!acesso)indisponivel();
   res.json({chave:acesso.acesso_geral,form:formulario(acesso.dados)});
 });
