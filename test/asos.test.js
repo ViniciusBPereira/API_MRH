@@ -43,6 +43,12 @@ test('fila de rascunhos: permissões, situações, parada da sessão e descarte 
   for(const ruim of [{...item('Ana'),base64:'AAAA'},{...item('Ana'),arquivo:'../x.xlsx'},{...item('Ana'),email:'a@b.c, d@e.f'},{...item('Ana'),assunto:'a\nb'}])
     assert.equal((await chamar(operador,'POST','/lotes',{rascunhos:[ruim]})).status,400);
 
+  // Um lote grande passa do limite geral de 4 MB, mas só para quem pode operar.
+  const grande={rascunhos:[{...item('Ana'),base64:'A'.repeat(5*1024*1024)}]};
+  assert.equal((await chamar(operador,'POST','/lotes',grande)).status,400);
+  assert.equal((await chamar(leitor,'POST','/lotes',grande)).status,403);
+  assert.equal((await chamar(operador,'PUT','/gerentes',{linhas:grande.rascunhos})).status,413);
+
   const pedidos=[];
   let sessao=true;
   definirCriacaoParaTeste(async d=>{
@@ -137,7 +143,7 @@ test('Chromium local salva o rascunho sem clicar em Enviar e só envia com desti
   const remetente='ssma@example.test';
   try{
     const page=await browser.newPage();
-    let pessoas=['Ana de Souza ana@example.test'],salva=true,chip='',avisa=true;
+    let pessoas=['Ana de Souza ana@example.test'],salva=true,chip='',avisa=true,gravaCorpo=true;
     await page.setRequestInterception(true);
     page.on('request',r=>{
       if(new URL(r.url()).origin!=='https://outlook.office.com')return r.abort();
@@ -145,7 +151,8 @@ test('Chromium local salva o rascunho sem clicar em Enviar e só envia com desti
         <div><span id="chip">${r.url().includes('to=ana')?chip:''}</span><div contenteditable="true" aria-label="Para" id="para" style="min-height:20px"></div></div><div id="lista"></div><input aria-label="Assunto" value="Teste">
         <div contenteditable="true" aria-label="Corpo da mensagem">Assinatura da conta</div>
         <input type="file" hidden onchange="arquivo.textContent=this.files[0].name;tipo=this.files[0].type;if(${salva})estado.textContent='Rascunho guardado às 10:00'">
-        <span id="arquivo"></span><span id="estado"></span></div><script>var tipo;const c='${chip}';const p=${JSON.stringify(pessoas)};
+        <span id="arquivo"></span><span id="estado"></span></div><script>var tipo;document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='s'){e.preventDefault();
+        fetch('/owa/0/service.svc?action=UpdateItem',{method:'POST',body:JSON.stringify({corpo:${gravaCorpo}?document.querySelector('[aria-label="Corpo da mensagem"]').innerText:''})});}});const c='${chip}';const p=${JSON.stringify(pessoas)};
         para.addEventListener('input',()=>{lista.innerHTML='';if(para.innerText.trim())p.forEach(n=>{const o=document.createElement('div');o.setAttribute('role','option');o.textContent=n;
         o.onclick=()=>{para.dataset.escolhido=n;if(c){para.textContent='';document.getElementById('chip').textContent=c;}lista.innerHTML='';};lista.append(o);});});</script>`:
         `<main>Caixa</main><button id="O365_MainLink_Me">Conta</button><span id="mectrl_currentAccount_secondary">${remetente}</span>`;
@@ -160,6 +167,10 @@ test('Chromium local salva o rascunho sem clicar em Enviar e só envia com desti
     const corpo=await page.$eval('[aria-label="Corpo da mensagem"]',e=>e.innerText);
     assert.match(corpo,/^Olá, Ana 🔴\s+Segue\.\s+Assinatura da conta/);
     assert.notEqual(await page.title(),'Clicou');
+    // O Outlook mostra "Rascunho guardado" mesmo sem ter gravado o texto.
+    gravaCorpo=false;
+    await assert.rejects(criarRascunho(page,dados,opcoes),{code:'RASCUNHO',message:/Texto/});
+    gravaCorpo=true;
     pessoas=['Ana de Souza','Ana de Souza Lima'];
     assert.equal((await criarRascunho(page,dados,opcoes)).para,'');
     assert.equal(await page.$eval('#para',e=>e.innerText.trim()),'');

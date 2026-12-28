@@ -64,6 +64,37 @@ function rascunhoSalvo(){
     !el.closest('[contenteditable="true"]')&&/rascunho (salvo|guardado)|draft saved/i.test(el.textContent));
 }
 
+// O aviso "Rascunho guardado" aparece mesmo quando o Outlook gravou a mensagem sem o corpo.
+// Só vale a gravação aceita pelo servidor que leva o texto.
+function observarCorpo(page,texto){
+  const palavras=texto.match(/[A-Za-z0-9]{5,}/g)||[];
+  let gravado=false;
+  const ler=async r=>{
+    try{
+      const pedido=r.request();
+      if(gravado||pedido.method()!=='POST'||!r.ok()||!/service\.svc/.test(pedido.url()))return;
+      const dados=pedido.postData()??(pedido.hasPostData()?await pedido.fetchPostData():'');
+      if(!dados||!palavras.every(p=>dados.includes(p)))return;
+      if(!/"ResponseClass":"Error"/.test(await r.text()))gravado=true;
+    }catch{/* Resposta descartada pela página: outra gravação confirma. */}
+  };
+  page.on('response',ler);
+  return {gravado:()=>gravado,parar:()=>page.off('response',ler)};
+}
+
+async function salvarCorpo(page,editor,corpo,intervalo){
+  for(let i=0;i<40&&!corpo.gravado();i++){
+    if(i%10===0){
+      await editor.focus();
+      await page.keyboard.down('Control');
+      await page.keyboard.press('s');
+      await page.keyboard.up('Control');
+    }
+    await esperar(intervalo);
+  }
+  if(!corpo.gravado())throw Object.assign(Error('Texto do rascunho sem confirmação'),{code:'RASCUNHO'});
+}
+
 const emailsDe=v=>[...new Set((String(v).toLowerCase().match(/[^\s<>():,;"@]+@[^\s<>():,;"@]+\.[^\s<>():,;"@]+/g)||[]).map(e=>e.replace(/\.$/,'')))];
 
 const ficou=motivo=>({estado:'rascunho',para:'',motivo:'Não enviado: '+motivo+'. A mensagem está nos Rascunhos.'});
@@ -122,6 +153,12 @@ async function preparar(page,{remetente,destino,nome,assunto,texto,planilha,modo
   }
   const {editor,contaConfirmada}=aberto;
   await verificarRemetenteNoEditor(page,remetente,{contaConfirmada});
+  const corpo=observarCorpo(page,texto);
+  try{return await escrever(page,{editor,corpo,destino,motivo,nome,assunto,texto,planilha,modo},intervalo);}
+  finally{corpo.parar();}
+}
+
+async function escrever(page,{editor,corpo,destino,motivo,nome,assunto,texto,planilha,modo},intervalo){
   // Escreve antes da assinatura da conta, que é mantida.
   await editor.focus();
   await page.keyboard.down('Control');
@@ -132,6 +169,7 @@ async function preparar(page,{remetente,destino,nome,assunto,texto,planilha,modo
   await anexarArquivo(page,editor,{...planilha,tipo:tipoXlsx});
   await page.waitForFunction(rascunhoSalvo,{timeout:40000,polling:250})
     .catch(()=>{throw Object.assign(Error('Rascunho sem confirmação'),{code:'RASCUNHO'});});
+  await salvarCorpo(page,editor,corpo,intervalo);
   await esperar(3*intervalo);
   if(!await page.evaluate(anexoPronto,planilha.nome))throw Object.assign(Error('Anexo ausente'),{code:'ANEXO'});
   if(motivo)return ficou(motivo);

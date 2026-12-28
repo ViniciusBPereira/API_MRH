@@ -28,6 +28,8 @@ app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 0));
 const origins=(process.env.CORS_ORIGINS || 'http://localhost:5173').split(',').map(v=>v.trim());
 app.use(cors({origin(origin,cb){cb(null,!origin || origins.includes(origin));},exposedHeaders:['Content-Disposition']}));
 app.use((req,res,next)=>{res.set({'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store'});next();});
+// Um lote leva a planilha de até 300 gerentes. Só quem pode operar os ASOs passa do limite geral.
+app.post('/api/asos/lotes',authenticate,permit('asos','operar'),express.json({limit:'32mb'}));
 app.use(express.json({limit:'4mb'}));
 app.use((req,res,next)=>{if(['POST','PUT','PATCH'].includes(req.method)&&req.is('application/json')&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)))return res.status(400).json({mensagem:'Envie um objeto JSON.'});next();});
 app.get('/api/health',(_req,res)=>res.json({status:'ok'}));
