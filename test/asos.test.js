@@ -111,6 +111,37 @@ test('fila de rascunhos: permissões, situações, parada da sessão e descarte 
   await iniciarFila();
   assert.equal((await chamar(leitor,'GET','/lote')).data.rascunhos[0].estado,'incerto');
 
+  // O problema de um gerente não para a fila. Vários seguidos, ou a queda do login, param sem perder ninguém.
+  const semRemetente={estado:'parar',mensagem:'O endereço do remetente não apareceu.'},vezes={};
+  let ruins=['Bia','Dora'];
+  definirCriacaoParaTeste(async d=>{
+    vezes[d.nome]=(vezes[d.nome]||0)+1;
+    if(ruins.includes(d.nome))return semRemetente;
+    if(d.nome==='Caio')throw Error('x');
+    if(d.nome==='Edu'&&vezes.Edu<3)return {estado:'ocupado',mensagem:'Aguarde o Chromium terminar a operação.'};
+    if(d.nome==='Fabio')return {estado:'rascunho',para:'',motivo:'Não enviado: não encontrei um único destinatário.'};
+    return {estado:'enviado',para:'x@example.test'};
+  },1);
+  const nomes=['Abel','Bia','Caio','Dora','Edu','Fabio','Gil'],lista=async()=>(await chamar(leitor,'GET','/lote')).data;
+  assert.equal((await chamar(remetente,'POST','/lotes',{modo:'enviar',rascunhos:nomes.map(n=>item(n))})).status,201);
+  await iniciarFila();
+  let fila=await lista();
+  assert.deepEqual(fila.rascunhos.map(r=>r.estado),['enviado','erro','incerto','erro','enviado','sem_para','enviado']);
+  assert.equal(fila.aviso,null);
+  assert.deepEqual([vezes.Bia,vezes.Caio,vezes.Edu],[2,1,3]);
+  ruins=[];
+  assert.equal((await chamar(remetente,'POST',`/rascunhos/${fila.rascunhos[1].id}/repetir`)).status,200);
+  await iniciarFila();
+  assert.equal((await lista()).rascunhos[1].estado,'enviado');
+  ruins=['H1','H2','H3','H4'];
+  assert.equal((await chamar(remetente,'POST','/lotes',{modo:'enviar',rascunhos:ruins.map(n=>item(n))})).status,201);
+  await iniciarFila();
+  fila=await lista();
+  assert.deepEqual(fila.rascunhos.map(r=>[r.estado,r.tem_arquivo]),Array(4).fill(['pendente',true]));
+  assert.equal(fila.aviso,semRemetente.mensagem);
+  assert.equal(vezes.H4,undefined);
+  await chamar(remetente,'POST','/parar');
+
   // Busca no SmartVC: só quem pediu recebe as listas, e uma única vez.
   const {definirBuscaParaTeste,aguardarBusca}=await import('../src/modules/asos/busca.js');
   t.after(()=>definirBuscaParaTeste());
