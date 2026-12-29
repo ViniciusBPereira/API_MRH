@@ -15,7 +15,7 @@ export function filaSerial(){
 export function solicitar(acao,dados={},perfil=process.env.NC_OUTLOOK_PROFILE){
   return new Promise((resolve,reject)=>{
     const req=http.request({socketPath:path.join(perfil,'.mrh.sock'),method:'POST',path:'/'+acao,
-      headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(acao==='smartvc'?600000:['enviar-ssma','rascunho'].includes(acao)?210000:105000)},res=>{
+      headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(acao==='smartvc'?600000:['enviar-ssma','rascunho','smartvc-sessao'].includes(acao)?210000:105000)},res=>{
       let body='';
       res.setEncoding('utf8');
       res.on('data',chunk=>body+=chunk);

@@ -126,6 +126,19 @@ test('fila de rascunhos: permissões, situações, parada da sessão e descarte 
   assert.deepEqual((await chamar(remetente,'GET','/smartvc')).data,{estado:'livre'});
   assert.equal((await chamar(operador,'GET','/smartvc')).data.listas.vencidos.total,1);
   assert.deepEqual((await chamar(operador,'GET','/smartvc')).data,{estado:'livre'});
+  // Login feito em outro computador: só quem configura envia, e nada além de nome e valor segue adiante.
+  const {definirSessaoParaTeste}=await import('../src/modules/asos/busca.js');
+  t.after(()=>definirSessaoParaTeste());
+  const itens=[{name:'refreshToken',value:'segredo',extra:1},{name:'auth',value:'x'}],recebidos=[];
+  assert.match((await chamar(operador,'POST','/smartvc/sessao',{itens})).data.mensagem,/navegador compartilhado/);
+  definirSessaoParaTeste(async i=>{recebidos.push(i);return {estado:'ok'};});
+  assert.equal((await chamar(remetente,'POST','/smartvc/sessao',{itens})).status,403);
+  for(const ruim of [undefined,[],[{name:'auth',value:'x'}],[{name:'refreshToken',value:1}],[{name:'refreshToken',value:'x'.repeat(20001)}]])
+    assert.equal((await chamar(operador,'POST','/smartvc/sessao',{itens:ruim})).status,400);
+  assert.deepEqual((await chamar(operador,'POST','/smartvc/sessao',{itens})).data,{estado:'ok'});
+  assert.deepEqual(recebidos,[[{name:'refreshToken',value:'segredo'},{name:'auth',value:'x'}]]);
+  definirSessaoParaTeste(async()=>({estado:'erro',mensagem:'não aceitou'}));
+  assert.equal((await chamar(operador,'POST','/smartvc/sessao',{itens})).status,409);
   definirBuscaParaTeste(async()=>{throw Error('x');});
   await chamar(operador,'POST','/smartvc');await aguardarBusca();
   assert.match((await chamar(operador,'GET','/smartvc')).data.mensagem,/interrompida/);
@@ -138,6 +151,43 @@ test('sugestão do Para só é aceita quando há uma única pessoa com o nome',(
 });
 
 const executavel=process.env.TEST_OUTLOOK_CHROMIUM;
+test('menu do SmartVC que perde um clique é aberto de novo',{skip:!executavel},async()=>{
+  const {abrirAsos}=await import('../src/modules/asos/smartvc-navegador.js');
+  const browser=await puppeteer.launch({headless:true,executablePath:executavel,args:['--no-sandbox']});
+  try{
+    const page=await browser.newPage();
+    let abre=2,cargas=0;
+    await page.setRequestInterception(true);
+    page.on('request',r=>{
+      if(r.isNavigationRequest())cargas++;
+      r.respond({status:200,contentType:'text/html; charset=utf-8',body:`<button>Módulo</button><button>Saúde Ocupacional</button>
+        <button onclick="if(${cargas>=abre})v.hidden=false">ASOs</button><button id="v" hidden>Vencidos</button>`});
+    });
+    await page.goto('https://cliente.smartvc.com.br/');
+    await abrirAsos(page,{tempo:500});
+    assert.equal(cargas,2);
+    abre=99;
+    await page.goto('https://cliente.smartvc.com.br/');
+    await assert.rejects(abrirAsos(page,{tentativas:2,tempo:500}),{code:'SMARTVC',message:/menu de ASOs/});
+  }finally{await browser.close();}
+});
+test('login do SmartVC feito em outro computador entra no navegador e, se recusado, mantém o anterior',{skip:!executavel},async()=>{
+  const {entrarComSessao}=await import('../src/modules/asos/smartvc-navegador.js');
+  const browser=await puppeteer.launch({headless:true,executablePath:executavel,args:['--no-sandbox']});
+  try{
+    const page=await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request',r=>r.respond({status:200,contentType:'text/html; charset=utf-8',body:`<div id="a"></div><script>
+      a.innerHTML=(localStorage.refreshToken||'').startsWith('boa')?'<button>Módulo</button>':'<input type="password">';</script>`}));
+    const guardado=()=>page.evaluate(()=>({...localStorage}));
+    await entrarComSessao(page,[{name:'refreshToken',value:'boa1'},{name:'tenant',value:'t'}]);
+    assert.deepEqual(await guardado(),{refreshToken:'boa1',tenant:'t'});
+    await entrarComSessao(page,[{name:'refreshToken',value:'boa2'}]);
+    assert.deepEqual(await guardado(),{refreshToken:'boa2'});
+    await assert.rejects(entrarComSessao(page,[{name:'refreshToken',value:'vencida'}],{tempo:1500}),{code:'LOGIN_SMARTVC'});
+    assert.deepEqual(await guardado(),{refreshToken:'boa2'});
+  }finally{await browser.close();}
+});
 test('Chromium local salva o rascunho sem clicar em Enviar e só envia com destinatário comprovado',{skip:!executavel},async()=>{
   const browser=await puppeteer.launch({headless:true,executablePath:executavel,args:['--no-sandbox']});
   const remetente='ssma@example.test';

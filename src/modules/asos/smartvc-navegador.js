@@ -36,12 +36,32 @@ function clicarTexto(texto){
   return true;
 }
 
-async function clicar(page,texto){
-  for(let i=0;i<30;i++){
+async function clicar(page,texto,tentativas=30){
+  for(let i=0;i<tentativas;i++){
     if(await page.evaluate(clicarTexto,texto)){await esperar(1500);return;}
     await esperar(1000);
   }
   throw falha('SMARTVC','Não encontrei na tela do SmartVC o item: '+texto+'.');
+}
+
+const vencidosVisivel=()=>[...document.querySelectorAll('a,button,li,span,div,p,label')]
+  .some(e=>e.getBoundingClientRect().width>0&&(e.innerText||'').trim().toLowerCase()==='vencidos');
+
+// O SmartVC redesenha o menu enquanto carrega e pode perder um clique. Se a tela não abrir, recarrega e tenta de novo.
+export async function abrirAsos(page,{tentativas=3,tempo=10000}={}){
+  for(let n=1;;n++){
+    try{
+      for(const item of ['Módulo','Saúde Ocupacional','ASOs'])await clicar(page,item,n<tentativas?12:30);
+      await page.waitForFunction(vencidosVisivel,{timeout:tempo,polling:300});
+      return;
+    }catch(e){
+      if(e.code!=='SMARTVC'&&e.name!=='TimeoutError')throw e;
+      if(n>=tentativas)throw falha('SMARTVC','O menu de ASOs do SmartVC não abriu. Tente de novo em alguns minutos.');
+    }
+    await page.reload({waitUntil:'domcontentloaded',timeout:60000});
+    await page.waitForFunction(logado,{timeout:45000,polling:500})
+      .catch(()=>{throw falha('LOGIN_SMARTVC','A sessão do SmartVC expirou ou ainda não foi iniciada.');});
+  }
 }
 
 // Executa a ação que carrega a lista e devolve o total de "50 de 1.759 de resultados".
@@ -86,6 +106,30 @@ async function exportarLista(page){
   return base64;
 }
 
+// Recebe a sessão de um login feito por uma pessoa em outro computador. Se ela não servir, devolve a anterior.
+export async function entrarComSessao(page,itens,{url=urlSmartVC,tempo=40000}={}){
+  const trocar=novos=>page.evaluate(lista=>{
+    const antes=Object.entries(localStorage).map(([name,value])=>({name,value}));
+    localStorage.clear();
+    for(const {name,value} of lista)localStorage.setItem(name,value);
+    return antes;
+  },novos);
+  await page.setViewport({width:1600,height:900});
+  await page.emulateFocusedPage(true);
+  // Uma página do próprio site, sem executar o SmartVC, para ele não mexer na sessão durante a troca.
+  await page.setJavaScriptEnabled(false);
+  await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
+  const anterior=await trocar(itens);
+  await page.setJavaScriptEnabled(true);
+  try{
+    await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
+    await page.waitForFunction(logado,{timeout:tempo,polling:500});
+  }catch{
+    await trocar(anterior).catch(()=>{});
+    throw falha('LOGIN_SMARTVC','O SmartVC não aceitou este login.');
+  }
+}
+
 // aoAvancar recebe a etapa iniciada: 0 entrar, 1 abrir a tela de ASOs, 2 vencidos, 3 a vencer.
 export async function exportarSmartVC(page,aoAvancar=()=>{},url=urlSmartVC){
   aoAvancar(0);
@@ -97,7 +141,7 @@ export async function exportarSmartVC(page,aoAvancar=()=>{},url=urlSmartVC){
   await page.waitForFunction(logado,{timeout:45000,polling:500})
     .catch(()=>{throw falha('LOGIN_SMARTVC','A sessão do SmartVC expirou ou ainda não foi iniciada.');});
   aoAvancar(1);
-  for(const item of ['Módulo','Saúde Ocupacional','ASOs'])await clicar(page,item);
+  await abrirAsos(page);
   aoAvancar(2);
   const recentes=await carregarLista(page,()=>clicar(page,'Vencidos'));
   // Sem "Ver todos", a tela de vencidos mostra só os últimos 3 meses.

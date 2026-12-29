@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {Router} from 'express';
 import pool from '../../config/db.js';
 import {permit} from '../../platform/auth.js';
-import {iniciarBusca,lerBusca} from './busca.js';
+import {enviarSessao,iniciarBusca,lerBusca} from './busca.js';
 import {hasPermission} from '../../platform/catalog.js';
 import {iniciarFila,liberarInterrompidos,trabalhando} from './fila.js';
 
@@ -57,6 +57,15 @@ asos.post('/smartvc',operar,(req,res)=>{
   res.status(202).json({estado:'buscando'});
 });
 asos.get('/smartvc',operar,async(req,res)=>res.json(await lerBusca(req.user.id)));
+
+asos.post('/smartvc/sessao',configurar,async(req,res)=>{
+  const {itens}=req.body;
+  if(!Array.isArray(itens)||!itens.length||itens.length>40||!itens.every(i=>linha(i?.name,100)&&typeof i.value==='string'&&i.value.length<=20000)||
+    !itens.some(i=>i.name==='refreshToken'&&i.value))return erro(res,400,'O arquivo não tem um login do SmartVC. Entre de novo e envie o arquivo novo.');
+  const r=await enviarSessao(itens.map(({name,value})=>({name,value})));
+  if(r.estado!=='ok')return erro(res,409,r.mensagem);
+  res.json({estado:'ok'});
+});
 
 asos.get('/lote',async(_req,res)=>res.json(await ultimoLote()));
 

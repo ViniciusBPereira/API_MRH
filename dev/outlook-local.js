@@ -1,4 +1,5 @@
-// Somente na cópia local: cria rascunhos no Outlook já conectado neste computador. Nunca envia.
+// Somente na cópia local: usa o Outlook já conectado neste computador. Cria rascunhos e só envia o e-mail de teste,
+// que vai para o endereço digitado na tela. O envio aos gerentes é sempre bloqueado.
 import path from 'node:path';
 import puppeteer from 'puppeteer';
 import {abrirEditor,assuntoCampo,corpoCampo,verificarRemetenteNoEditor} from '../src/modules/regulatorio/outlook-web.js';
@@ -7,8 +8,8 @@ import {criarRascunho} from '../src/modules/regulatorio/rascunho-outlook.js';
 
 // Por padrão, poucos rascunhos e marcados como teste. ASO_OUTLOOK_LOCAL_REAL=true libera a lista toda, com o assunto real.
 const real=process.env.ASO_OUTLOOK_LOCAL_REAL==='true';
-const maximo=real?300:3;
-let criados=0,conta;
+const maximo=real?300:3,maximoEnvios=9;
+let criados=0,enviados=0,conta;
 
 // A conta é lida no campo De do próprio Outlook, sem precisar ser configurada.
 async function descobrirConta(page){
@@ -21,8 +22,11 @@ async function descobrirConta(page){
 }
 
 export async function rascunhoLocal(dados){
-  if(dados.modo==='enviar')return {estado:'parar',mensagem:'O envio é bloqueado na cópia de teste. Use a opção de rascunhos.'};
-  if(criados>=maximo)return {estado:'parar',mensagem:`A cópia de teste cria no máximo ${maximo} rascunhos, e eles já foram criados. Clique em Parar.`};
+  const enviar=dados.modo==='enviar';
+  if(enviar&&!(dados.assunto.startsWith('[TESTE] ')&&dados.destino))
+    return {estado:'parar',mensagem:'A cópia de teste não envia para os gerentes. Clique em Parar e use a opção de e-mails de teste.'};
+  if(enviar&&enviados>=maximoEnvios)return {estado:'parar',mensagem:`A cópia de teste envia no máximo ${maximoEnvios} e-mails. Clique em Parar e abra o site de novo.`};
+  if(!enviar&&criados>=maximo)return {estado:'parar',mensagem:`A cópia de teste cria no máximo ${maximo} rascunhos, e eles já foram criados. Clique em Parar.`};
   let browser,page;
   try{
     browser=await puppeteer.launch({headless:false,channel:undefined,defaultViewport:{width:1280,height:850},
@@ -30,14 +34,15 @@ export async function rascunhoLocal(dados){
       userDataDir:process.env.ASO_OUTLOOK_LOCAL,args:['--no-first-run','--password-store=basic']});
     [page]=await browser.pages();
     conta??=await descobrirConta(page);
-    const r=await criarRascunho(page,{...dados,modo:'rascunho',remetente:conta,assunto:(real?'':'[TESTE - NÃO ENVIAR] ')+dados.assunto});
-    criados++;
+    const r=await criarRascunho(page,{...dados,modo:enviar?'enviar':'rascunho',remetente:conta,
+      assunto:(real||enviar?'':'[TESTE - NÃO ENVIAR] ')+dados.assunto});
+    if(enviar)enviados++;else criados++;
     if(process.env.ASO_FOTOS)await page.screenshot({path:path.join(process.env.ASO_FOTOS,'rascunho'+criados+'.png')});
     return r;
   }catch(e){
     console.error('[ASOs] Outlook local:',e.code||e.name,e.message);
     if(process.env.ASO_FOTOS)await page?.screenshot({path:path.join(process.env.ASO_FOTOS,'rascunho-erro.png')}).catch(()=>{});
     if(e.code==='LOGIN_MICROSOFT')return {estado:'parar',mensagem:'A sessão do Outlook deste computador expirou. Entre de novo.'};
-    return {estado:'erro',mensagem:'O Outlook deste computador não concluiu o rascunho. Confira os Rascunhos.'};
+    return {estado:'erro',semResposta:enviar,mensagem:'O Outlook deste computador não concluiu o e-mail. Confira os Rascunhos e os Itens Enviados.'};
   }finally{await browser?.close().catch(()=>{});}
 }

@@ -1,7 +1,22 @@
 // Somente na cópia local: usa a sessão do SmartVC salva pelo robô em Python neste computador.
 import {readFile,rename,writeFile} from 'node:fs/promises';
 import puppeteer from 'puppeteer';
-import {exportarSmartVC,urlSmartVC} from '../src/modules/asos/smartvc-navegador.js';
+import {entrarComSessao,exportarSmartVC,urlSmartVC} from '../src/modules/asos/smartvc-navegador.js';
+
+// Imita o navegador do servidor: um perfil próprio, que começa vazio e só entra com o login enviado pela tela.
+async function noPerfil(perfil,fn){
+  const browser=await puppeteer.launch({headless:true,channel:'chrome',userDataDir:perfil});
+  try{return {estado:'ok',...await fn(await browser.newPage())};}
+  catch(e){
+    if(e.code==='LOGIN_SMARTVC')return {estado:'erro',mensagem:e.message.includes('aceitou')?
+      'O SmartVC não aceitou este login no servidor. O login anterior foi mantido.':
+      'O SmartVC pediu login. Entre no SmartVC no seu computador e envie o arquivo em "Login do SmartVC", nesta página.'};
+    if(e.code==='SMARTVC')return {estado:'erro',mensagem:e.message};
+    throw e;
+  }finally{await browser.close();}
+}
+export const entrarNoPerfil=(perfil,itens)=>noPerfil(perfil,page=>entrarComSessao(page,itens));
+export const buscarNoPerfil=(perfil,aoAvancar)=>noPerfil(perfil,page=>exportarSmartVC(page,aoAvancar));
 
 export async function buscarLocal(arquivo,{headless=true,args=[],preparar,aoAvancar}={}){
   const sessao=JSON.parse(await readFile(arquivo,'utf8'));

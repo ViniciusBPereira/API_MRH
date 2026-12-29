@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import puppeteer from 'puppeteer';
 import {diagnosticarPara,verificarCaixa,enviarNoNavegador,abrirOutlook} from './regulatorio/outlook-web.js';
 import {criarRascunho} from './regulatorio/rascunho-outlook.js';
-import {exportarSmartVC,urlSmartVC} from './asos/smartvc-navegador.js';
+import {entrarComSessao,exportarSmartVC,urlSmartVC} from './asos/smartvc-navegador.js';
 import {enviarNaPagina} from './igesp/outlook.js';
 
 const perfil='/perfil',socket=perfil+'/.mrh.sock',inicio='https://outlook.office.com/mail/0/';
@@ -163,8 +163,25 @@ async function buscarSmartVC(){
   }catch(e){
     console.error('[smartvc]',e.code||e.name);
     return {estado:'erro',mensagem:e.code==='LOGIN_SMARTVC'?
-      'O SmartVC pediu login. Em Administração → Outlook, clique em Iniciar login no servidor e entre no SmartVC na segunda aba.':
+      'O SmartVC pediu login. Entre no SmartVC no seu computador e envie o arquivo em "Login do SmartVC", nesta página.':
       e.code==='SMARTVC'?e.message:'A busca no SmartVC falhou. Tente de novo.'};
+  }finally{exportando=false;await page?.close().catch(()=>{});}
+}
+// O login é feito por uma pessoa em outro computador. Aqui só chega a sessão pronta, que não é registrada.
+async function receberSessaoSmartVC(itens){
+  if(sala||await pedido())return {estado:'erro',mensagem:'A sala de login está aberta. Feche a sala e tente de novo.'};
+  if(exportando)return {estado:'erro',mensagem:'Há uma busca em andamento. Espere terminar e tente de novo.'};
+  exportando=true;
+  let page;
+  try{
+    await navegador();
+    page=await browser.newPage();
+    await entrarComSessao(page,itens);
+    return {estado:'ok'};
+  }catch(e){
+    console.error('[smartvc] login:',e.code||e.name);
+    return {estado:'erro',mensagem:e.code==='LOGIN_SMARTVC'?'O SmartVC não aceitou este login no servidor. O login anterior foi mantido.':
+      'Não foi possível abrir o SmartVC no servidor. Tente de novo.'};
   }finally{exportando=false;await page?.close().catch(()=>{});}
 }
 const server=http.createServer(async(req,res)=>{
@@ -174,6 +191,14 @@ const server=http.createServer(async(req,res)=>{
   if(!whatsapp&&req.url==='/smartvc'&&req.method==='POST'&&!encerrando&&!ocupado){
     req.resume();
     return responder(await buscarSmartVC());
+  }
+  if(!whatsapp&&req.url==='/smartvc-sessao'&&req.method==='POST'&&!encerrando&&!ocupado){
+    try{
+      let corpo='';
+      req.setEncoding('utf8');
+      for await(const parte of req){corpo+=parte;if(corpo.length>1000000)throw Error();}
+      return responder(await receberSessaoSmartVC(JSON.parse(corpo).itens));
+    }catch{return responder({estado:'erro',mensagem:'O login recebido é inválido.'});}
   }
   // Aguarda a operação atual, sem repetir a solicitação de envio.
   if(!whatsapp&&['/enviar-ssma','/rascunho'].includes(req.url)&&req.method==='POST'){
