@@ -110,10 +110,28 @@ asos.post('/continuar',operar,async(_req,res)=>{
   res.json(await ultimoLote());
 });
 
+// Termina o e-mail que já começou e guarda os outros, com as planilhas, até alguém continuar.
+asos.post('/pausar',operar,async(req,res)=>{
+  await pool.query(`UPDATE aso_lotes l SET aviso=$1 WHERE aviso IS NULL
+    AND EXISTS(SELECT 1 FROM aso_rascunhos r WHERE r.lote_id=l.id AND r.estado='pendente')`,['Pausado por '+req.user.nome+'.']);
+  res.json(await ultimoLote());
+});
+
+// Cancela de vez o que falta.
 asos.post('/parar',operar,async(_req,res)=>{
   await liberarInterrompidos();
   await pool.query("UPDATE aso_rascunhos SET estado='cancelado',arquivo=NULL,atualizado_em=now() WHERE estado='pendente'");
   await pool.query('UPDATE aso_lotes SET aviso=NULL WHERE aviso IS NOT NULL');
+  res.json(await ultimoLote());
+});
+
+// Só os que deram erro. Enviados, incertos e cancelados não voltam para a fila.
+asos.post('/repetir-erros',operar,async(_req,res)=>{
+  const {rows}=await pool.query(`UPDATE aso_rascunhos SET estado='pendente',detalhe=NULL,atualizado_em=now()
+    WHERE estado='erro' AND arquivo IS NOT NULL RETURNING id`);
+  if(!rows.length)return erro(res,409,'Não há erros para retomar. Busque de novo no SmartVC.');
+  await pool.query('UPDATE aso_lotes SET aviso=NULL WHERE aviso IS NOT NULL');
+  iniciarFila();
   res.json(await ultimoLote());
 });
 

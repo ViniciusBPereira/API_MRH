@@ -24,9 +24,9 @@ async function descobrirConta(page){
 export async function rascunhoLocal(dados){
   const enviar=dados.modo==='enviar';
   if(enviar&&!(dados.assunto.startsWith('[TESTE] ')&&dados.destino))
-    return {estado:'parar',mensagem:'A cópia de teste não envia para os gerentes. Clique em Parar e use a opção de e-mails de teste.'};
-  if(enviar&&enviados>=maximoEnvios)return {estado:'parar',mensagem:`A cópia de teste envia no máximo ${maximoEnvios} e-mails. Clique em Parar e abra o site de novo.`};
-  if(!enviar&&criados>=maximo)return {estado:'parar',mensagem:`A cópia de teste cria no máximo ${maximo} rascunhos, e eles já foram criados. Clique em Parar.`};
+    return {estado:'parar',mensagem:'A cópia de teste não envia para os gerentes. Clique em Cancelar o que falta e use a opção de e-mails de teste.'};
+  if(enviar&&enviados>=maximoEnvios)return {estado:'parar',mensagem:`A cópia de teste envia no máximo ${maximoEnvios} e-mails. Clique em Cancelar o que falta e abra o site de novo.`};
+  if(!enviar&&criados>=maximo)return {estado:'parar',mensagem:`A cópia de teste cria no máximo ${maximo} rascunhos, e eles já foram criados. Clique em Cancelar o que falta.`};
   let browser,page;
   try{
     browser=await puppeteer.launch({headless:false,channel:undefined,defaultViewport:{width:1280,height:850},

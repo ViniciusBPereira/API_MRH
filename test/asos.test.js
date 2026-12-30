@@ -142,6 +142,52 @@ test('fila de rascunhos: permissões, situações, parada da sessão e descarte 
   assert.equal(vezes.H4,undefined);
   await chamar(remetente,'POST','/parar');
 
+  // Retomar os erros de uma vez não mexe em quem já recebeu nem em quem ficou incerto.
+  let falhar=true;
+  const tentativas=[];
+  definirCriacaoParaTeste(async d=>{
+    tentativas.push(d.nome);
+    if(d.nome==='R2')return {estado:'incerto',para:'x@example.test'};
+    return falhar&&d.nome!=='R1'?{estado:'erro',mensagem:'Falhou'}:{estado:'enviado',para:'x@example.test'};
+  });
+  assert.equal((await chamar(remetente,'POST','/lotes',{modo:'enviar',rascunhos:['R1','R2','R3','R4'].map(n=>item(n))})).status,201);
+  await iniciarFila();
+  falhar=false;
+  assert.equal((await chamar(leitor,'POST','/repetir-erros')).status,403);
+  assert.equal((await chamar(remetente,'POST','/repetir-erros')).status,200);
+  await iniciarFila();
+  assert.deepEqual(tentativas,['R1','R2','R3','R4','R3','R4']);
+  assert.deepEqual((await lista()).rascunhos.map(r=>r.estado),['enviado','incerto','enviado','enviado']);
+  assert.equal((await chamar(remetente,'POST','/repetir-erros')).status,409);
+
+  // Pausar termina o e-mail atual, guarda o resto e Continuar retoma sem repetir ninguém.
+  const enviados=[];
+  let soltar,comecou;
+  const primeiro=new Promise(r=>{comecou=r;});
+  definirCriacaoParaTeste(async d=>{
+    enviados.push(d.nome);
+    if(d.nome==='P1'){comecou();await new Promise(r=>{soltar=r;});}
+    return {estado:'enviado',para:'x@example.test'};
+  });
+  assert.equal((await chamar(remetente,'POST','/lotes',{modo:'enviar',rascunhos:['P1','P2','P3'].map(n=>item(n))})).status,201);
+  await primeiro;
+  assert.equal((await chamar(leitor,'POST','/pausar')).status,403);
+  assert.match((await chamar(remetente,'POST','/pausar')).data.aviso,/^Pausado por/);
+  const atual=iniciarFila();
+  soltar();
+  await atual;
+  fila=await lista();
+  assert.deepEqual(fila.rascunhos.map(r=>[r.estado,r.tem_arquivo]),[['enviado',false],['pendente',true],['pendente',true]]);
+  assert.equal(fila.trabalhando,false);
+  await iniciarFila();
+  assert.deepEqual(enviados,['P1']);
+  await chamar(remetente,'POST','/continuar');
+  await iniciarFila();
+  fila=await lista();
+  assert.deepEqual(enviados,['P1','P2','P3']);
+  assert.deepEqual([fila.aviso,...fila.rascunhos.map(r=>r.estado)],[null,'enviado','enviado','enviado']);
+  assert.equal((await chamar(remetente,'POST','/pausar')).data.aviso,null);
+
   // Busca no SmartVC: só quem pediu recebe as listas, e uma única vez.
   const {definirBuscaParaTeste,aguardarBusca}=await import('../src/modules/asos/busca.js');
   t.after(()=>definirBuscaParaTeste());

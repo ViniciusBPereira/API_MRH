@@ -41,13 +41,14 @@ async function marcarInterrompidos(){
     FROM aso_lotes l WHERE l.id=r.lote_id AND r.estado='criando'`);
 }
 
+// Um lote com aviso está parado ou pausado: só anda depois de Continuar, que limpa o aviso.
 async function processar(){
   await marcarInterrompidos();
   let seguidos=[];
   for(;;){
     const {rows:[item]}=await pool.query(`UPDATE aso_rascunhos SET estado='criando',detalhe=NULL,atualizado_em=now()
       WHERE id=(SELECT r.id FROM aso_rascunhos r JOIN aso_lotes l ON l.id=r.lote_id
-        WHERE r.estado='pendente' ORDER BY l.criado_em,r.posicao LIMIT 1)
+        WHERE r.estado='pendente' AND l.aviso IS NULL ORDER BY l.criado_em,r.posicao LIMIT 1)
       RETURNING id,lote_id,gerente,email,assunto,texto,arquivo_nome,arquivo,
         (SELECT modo FROM aso_lotes WHERE id=lote_id) AS modo`);
     if(!item)return;
