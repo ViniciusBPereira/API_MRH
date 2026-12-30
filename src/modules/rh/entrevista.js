@@ -19,6 +19,7 @@ export const questoes=[
   ['materiais','Como você avalia os EPIs, uniformes e materiais de trabalho disponibilizados?',bom],
   ['estrutura','Como você avalia as condições estruturais do seu local de trabalho?',['Boa','Ruim']],
   ['tipo','Tipo de desligamento informado anteriormente',tipos],
+  ['conhecimentoPrevio','Antes da comunicação do desligamento, você tinha conhecimento de que seu desempenho ou comportamento poderia comprometer sua permanência na companhia?',sim],
   ['esclarecido','O motivo apresentado foi esclarecido de forma compreensível?',sim],
   ['motivo','Qual foi o motivo do desligamento?',motivos],
   ['retorno','Retornaria ao Grupo GPS em uma nova oportunidade?',sim],

@@ -17,7 +17,16 @@ test('RH • intervalo de experiência, campos sensíveis e ramificação da dis
   assert.doesNotMatch(JSON.stringify(p),/00000000000|12345|SALARIO|CPF/);
   assert.throws(()=>normalizar([exemplo,exemplo]),/mesma MRH/);
   const form=formulario(p.dados);
+  for(const codigo of ['2','4']){
+    const pergunta=formulario({...p.dados,codigo}).perguntas.find(q=>q.id==='conhecimentoPrevio');
+    assert.deepEqual(pergunta.opcoes,['Sim','Não']);
+    assert.equal(pergunta.opcional,false);
+  }
   const resp=Object.fromEntries(form.perguntas.map(q=>[q.id,q.opcoes?.[0]||'']));
+  for(const valor of [undefined,'Talvez'])assert.throws(()=>validar(p.dados,{...resp,conhecimentoPrevio:valor}),/Antes da comunicação/);
+  assert.equal(validar(p.dados,{...resp,conhecimentoPrevio:'Não'}).conhecimentoPrevio,'Não');
+  const historico=indicadores([{respostas:{}},{respostas:{conhecimentoPrevio:'Não'}}]);
+  assert.equal(historico.find(q=>q.k==='conhecimentoPrevio').base,1);
   assert.ok(!form.perguntas.some(q=>['tipo','tempo','esclarecido'].includes(q.id)));
   assert.throws(()=>validar({...p.dados,codigo:'2'},{...resp,esclarecido:''}),/esclarecido/);
   assert.throws(()=>validar(p.dados,{...resp,melhoria:[]}),/melhoria/);
@@ -95,6 +104,7 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   const falha=await api(404,identificar,{...pessoa,nome:'Exemplo'});
   assert.deepEqual(await api(404,identificar,{nome:'Exemplo da Silva Jr'}),falha);
   const acesso=await api(200,identificar,pessoa);
+  assert.ok(acesso.form.perguntas.some(q=>q.id==='conhecimentoPrevio'));
   assert.equal(acesso.form.iniciais.funcao,'VIGILANTE');
   assert.doesNotMatch(JSON.stringify(acesso),/000123|RA_CPF|RA_SALARIO|da Silva/);
   assert.notEqual(acesso.chave,chave);
@@ -110,12 +120,16 @@ test('RH • acesso explícito, importação, QR, convite único, respostas e in
   assert.deepEqual(lista.indicadores,[]);
   assert.equal(lista.macro,undefined);
   const painel=await api(200,'/rh');
+  assert.deepEqual(painel.indicadores.find(q=>q.k==='conhecimentoPrevio').itens,[['Sim',1]]);
+  assert.ok((await api(200,'/rh/9001/respostas')).some(q=>q.id==='conhecimentoPrevio'&&q.valor==='Sim'));
   assert.deepEqual(painel.resumo,{total:2,feitas:1,pendentes:0,futuras:1});
   assert.equal(painel.indicadores.find(q=>q.k==='motivo').itens[0][1],1);
   assert.doesNotMatch(JSON.stringify(painel),/Teste de comentário/);
   assert.ok((await api(200,'/rh/9001/respostas')).some(q=>q.valor==='Teste de comentário'));
   const rel=()=>api(200,'/rh/relatorio',{ids:['9001']});
   const resultado=await rel();
+  assert.equal(resultado.linhas[0].respostas.conhecimentoPrevio,'Sim');
+  assert.ok(resultado.questoes.some(q=>q.id==='conhecimentoPrevio'));
   assert.equal(resultado.linhas[0].tempoCasa,'2 meses, 11 dias');
   assert.equal(resultado.linhas[0].respostas.comentario,'Teste de comentário');
   assert.equal(resultado.indicadores.find(v=>v.k==='melhoria').base,1);
